@@ -56,12 +56,6 @@ export function HomeScreen() {
             className="px-3 py-1.5 rounded text-[13px] text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors">
             Builder
           </button>
-          <button className="px-3 py-1.5 rounded text-[13px] text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors">
-            Templates
-          </button>
-          <button className="px-3 py-1.5 rounded text-[13px] text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors">
-            Docs
-          </button>
           <button onClick={handleCustomBuild}
             className="ml-2 px-4 py-1.5 rounded text-[13px] font-medium bg-[#0f172a] text-white hover:bg-[#1e293b] transition-colors">
             Open Builder
@@ -131,7 +125,6 @@ export function HomeScreen() {
         <div className="flex gap-2">
           {[
             { label: 'Open Canvas',      onClick: handleCustomBuild },
-            { label: 'Browse Templates', onClick: undefined },
             { label: 'My Workflows',     onClick: () => setShowWorkflowsPanel(true) },
           ].map(({ label, onClick }) => (
             <button
