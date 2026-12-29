@@ -1,5 +1,6 @@
 import 'dotenv/config'
 import { resolveModel } from '../lib/openrouter.js'
+import { outputOptions } from '../lib/models.js'
 import {
   streamExecuteWorkflow,
   topoWaves,
@@ -18,7 +19,7 @@ import {
 
 const FANOUT = 3      // children that can run concurrently
 const ITERATIONS = 3  // per mode; small because each one costs real tokens
-const MODEL = 'google/gemini-2.5-flash'
+const MODEL = 'google/gemini-3.5-flash-lite'
 
 // One root, then FANOUT independent children — topoWaves yields two waves, and
 // the second is where parallelism pays.
@@ -50,7 +51,7 @@ async function runSequential(nodes: NodeInput[], edges: EdgeInput[], goal: strin
     const { client, model } = resolveModel(node.model)
     const response = await client.chat.completions.create({
       model,
-      max_tokens: 1024,
+      ...outputOptions(node.model, 1024),
       messages: [
         { role: 'system', content: node.systemPrompt },
         { role: 'user',   content: buildUserMessage(node, nodes, edges, outputs, goal) },

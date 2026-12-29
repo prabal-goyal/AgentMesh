@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 
 interface MyWorkflowsPanelProps {
@@ -13,23 +12,17 @@ function formatUpdatedAt(iso: string): string {
 
 export function MyWorkflowsPanel({ onClose }: MyWorkflowsPanelProps) {
   const savedWorkflows        = useWorkflowStore((s) => s.savedWorkflows)
-  const savedWorkflowsLoading = useWorkflowStore((s) => s.savedWorkflowsLoading)
-  const refreshSavedWorkflows = useWorkflowStore((s) => s.refreshSavedWorkflows)
   const loadSavedWorkflow     = useWorkflowStore((s) => s.loadSavedWorkflow)
   const deleteSavedWorkflow   = useWorkflowStore((s) => s.deleteSavedWorkflow)
 
-  useEffect(() => {
-    refreshSavedWorkflows()
-  }, [refreshSavedWorkflows])
-
-  async function handleOpen(id: string) {
-    await loadSavedWorkflow(id)
+  function handleOpen(id: string) {
+    loadSavedWorkflow(id)
     onClose()
   }
 
-  async function handleDelete(id: string, name: string) {
+  function handleDelete(id: string, name: string) {
     if (!window.confirm(`Delete "${name}"? This can't be undone.`)) return
-    await deleteSavedWorkflow(id)
+    deleteSavedWorkflow(id)
   }
 
   return (
@@ -47,11 +40,9 @@ export function MyWorkflowsPanel({ onClose }: MyWorkflowsPanelProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-2">
-          {savedWorkflowsLoading ? (
-            <p className="text-[13px] text-[#94a3b8] text-center py-8">Loading…</p>
-          ) : savedWorkflows.length === 0 ? (
+          {savedWorkflows.length === 0 ? (
             <p className="text-[13px] text-[#94a3b8] text-center py-8">
-              No saved workflows yet — build one and hit Save.
+              No saved workflows yet — build one and hit Save. They are stored in this browser only.
             </p>
           ) : (
             savedWorkflows.map((wf) => (
@@ -64,7 +55,7 @@ export function MyWorkflowsPanel({ onClose }: MyWorkflowsPanelProps) {
                   className="flex-1 min-w-0 text-left"
                 >
                   <p className="text-[13.5px] text-[#0f172a] font-medium truncate">{wf.name}</p>
-                  <p className="text-[11.5px] text-[#94a3b8]">Updated {formatUpdatedAt(wf.updated_at)}</p>
+                  <p className="text-[11.5px] text-[#94a3b8]">Updated {formatUpdatedAt(wf.updatedAt)}</p>
                 </button>
                 <button
                   onClick={() => handleDelete(wf.id, wf.name)}

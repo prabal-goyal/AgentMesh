@@ -32,6 +32,7 @@ export function Canvas() {
         onNodeClick={(_, node) => selectNode(node.id)}
         onPaneClick={() => selectNode(null)}
         fitView
+        forceColorMode="light"
         style={{ background: '#f8fafc' }}
       >
         <Background

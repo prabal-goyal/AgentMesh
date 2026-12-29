@@ -3,16 +3,16 @@ import { streamExecuteWorkflow } from '../api/client'
 
 export function RunButton() {
   const {
-    nodes, edges, goal, token,
+    nodes, edges, goal,
     executing, setExecuting,
     setNodeStatus, appendNodeOutput,
     resetExecution,
   } = useWorkflowStore()
 
-  const canRun = nodes.length > 0 && !executing && !!token
+  const canRun = nodes.length > 0 && !executing
 
   async function handleRun() {
-    if (!canRun || !token) return
+    if (!canRun) return
 
     // Clear previous outputs and reset all nodes to idle
     resetExecution()
@@ -20,7 +20,6 @@ export function RunButton() {
 
     try {
       await streamExecuteWorkflow(
-        token,
         {
           nodes: nodes.map((n) => ({
             id:           n.id,

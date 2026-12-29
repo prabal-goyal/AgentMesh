@@ -1,7 +1,7 @@
 import 'dotenv/config'
-import { resolveModel } from '../lib/openrouter.js'
-import { ALLOWED_MODELS, topoWaves, CyclicGraphError, type NodeInput, type EdgeInput } from '../lib/executor.js'
-import { PLANNER_SYSTEM_PROMPT, normalizePlan } from '../routes/plan.js'
+import { ALLOWED_MODELS } from '../lib/models.js'
+import { topoWaves, CyclicGraphError, type NodeInput, type EdgeInput } from '../lib/executor.js'
+import { PLANNER_MODEL, normalizePlan, requestPlan } from '../routes/plan.js'
 
 // Deliberately NOT a vitest suite. This calls a real model, so it costs money
 // and its result is a pass *rate*, not a pass/fail gate — wiring it into CI
@@ -137,27 +137,13 @@ function evaluatePlan(raw: string): Check[] {
   return checks
 }
 
-async function plan(goal: string): Promise<string> {
-  const { client, model } = resolveModel('openai/gpt-4o-mini')
-  const response = await client.chat.completions.create({
-    model,
-    response_format: { type: 'json_object' },
-    max_tokens: 1024,
-    messages: [
-      { role: 'system', content: PLANNER_SYSTEM_PROMPT },
-      { role: 'user',   content: goal },
-    ],
-  })
-  return response.choices[0].message.content ?? '{}'
-}
-
 async function main() {
   if (!process.env.OPENAI_API_KEY && !process.env.OPENROUTER_API_KEY) {
     console.error('No provider key set — this harness calls a real model.')
     process.exit(1)
   }
 
-  console.log(`\nPlanner eval — ${GOALS.length} goals against openai/gpt-4o-mini\n`)
+  console.log(`\nPlanner eval — ${GOALS.length} goals against ${PLANNER_MODEL}\n`)
 
   const columns = ['parse', 'types', 'models', 'dag', `n<=${MAX_PLANNED_NODES}`, 'prompts']
   console.log(`${'goal'.padEnd(52)}${columns.map((c) => c.padEnd(9)).join('')}`)
@@ -169,7 +155,7 @@ async function main() {
   for (const goal of GOALS) {
     let checks: Check[]
     try {
-      checks = evaluatePlan(await plan(goal))
+      checks = evaluatePlan(await requestPlan(goal))
     } catch (err) {
       checks = [{ name: 'parse', ok: false, detail: err instanceof Error ? err.message : 'request failed' }]
     }

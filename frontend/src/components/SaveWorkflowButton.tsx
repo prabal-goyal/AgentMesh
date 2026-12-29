@@ -13,7 +13,6 @@ export function SaveWorkflowButton() {
 
   const [open, setOpen]           = useState(false)
   const [name, setName]           = useState('')
-  const [saving, setSaving]       = useState(false)
   const [error, setError]         = useState<string | null>(null)
 
   function openPopover() {
@@ -22,18 +21,18 @@ export function SaveWorkflowButton() {
     setOpen(true)
   }
 
-  async function handleSave(e: React.FormEvent) {
+  function handleSave(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim()) return
-    setSaving(true)
     setError(null)
     try {
-      await saveCurrentWorkflow(name.trim())
+      saveCurrentWorkflow(name.trim())
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Save failed')
-    } finally {
-      setSaving(false)
+      // Browsers name this error differently, but a full or blocked store is the
+      // only realistic way a localStorage write fails.
+      console.error('Saving workflow failed:', err)
+      setError('Your browser blocked the save or its storage is full.')
     }
   }
 
@@ -68,9 +67,9 @@ export function SaveWorkflowButton() {
               </button>
               <button
                 type="submit"
-                disabled={saving || !name.trim()}
+                disabled={!name.trim()}
                 className="px-3 py-1.5 rounded text-[12.5px] font-semibold text-white bg-[#0f172a] hover:bg-[#1e293b] disabled:opacity-40 transition-colors">
-                {saving ? 'Saving…' : 'Save'}
+                Save
               </button>
             </div>
           </form>

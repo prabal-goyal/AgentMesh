@@ -31,13 +31,15 @@ export interface RunTotals {
 // kilobytes of duplicated prose in every row.
 const MAX_STORED_GOAL_CHARS = 1_000
 
-// Returns the new run's id, or null if the insert failed — callers treat null
+// Returns the new run's id, or null if there is no database or the insert failed — callers treat null
 // as "instrumentation is off for this run" and carry on.
-export async function startRun(userId: string, goal: string): Promise<string | null> {
+export async function startRun(goal: string): Promise<string | null> {
+  if (!process.env.DATABASE_URL) return null
+
   try {
     const result = await pool.query(
-      `INSERT INTO runs (user_id, goal, status) VALUES ($1, $2, 'running') RETURNING id`,
-      [userId, goal.slice(0, MAX_STORED_GOAL_CHARS)]
+      `INSERT INTO runs (goal, status) VALUES ($1, 'running') RETURNING id`,
+      [goal.slice(0, MAX_STORED_GOAL_CHARS)]
     )
     return result.rows[0].id as string
   } catch (err) {

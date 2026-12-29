@@ -10,7 +10,7 @@ const schema = readFileSync(join(__dirname, 'schema.sql'), 'utf-8')
 
 async function migrate() {
   await pool.query(schema)
-  console.log('Migration applied: users table ready')
+  console.log('Migration applied')
   await pool.end()
 }
 

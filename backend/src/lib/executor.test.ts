@@ -7,11 +7,11 @@ import {
   calcCost,
   buildUserMessage,
   runTool,
-  ALLOWED_MODELS,
   CyclicGraphError,
   type NodeInput,
   type EdgeInput,
 } from './executor.js'
+import { ALLOWED_MODELS } from './models.js'
 
 // These helpers are pure — no network, no clock, no database — so every test
 // here runs in microseconds with no mocking. That is the whole reason this
@@ -20,7 +20,7 @@ import {
 const node = (id: string, over: Partial<NodeInput> = {}): NodeInput => ({
   id,
   label: `Node ${id}`,
-  model: 'openai/gpt-4o-mini',
+  model: 'openai/gpt-6-luna',
   systemPrompt: '',
   ...over,
 })
@@ -387,17 +387,17 @@ describe('buildUserMessage', () => {
 
 describe('calcCost', () => {
   it('prices input and output at their separate rates', () => {
-    // gpt-4o: $2.50/M input, $10.00/M output
-    expect(calcCost('openai/gpt-4o', 1_000_000, 0)).toBeCloseTo(2.5, 10)
-    expect(calcCost('openai/gpt-4o', 0, 1_000_000)).toBeCloseTo(10, 10)
+    // gpt-6-sol: $2.00/M input, $10.00/M output
+    expect(calcCost('openai/gpt-6-sol', 1_000_000, 0)).toBeCloseTo(2, 10)
+    expect(calcCost('openai/gpt-6-sol', 0, 1_000_000)).toBeCloseTo(10, 10)
   })
 
   it('sums both sides', () => {
-    expect(calcCost('openai/gpt-4o', 1_000_000, 1_000_000)).toBeCloseTo(12.5, 10)
+    expect(calcCost('openai/gpt-6-sol', 1_000_000, 1_000_000)).toBeCloseTo(12, 10)
   })
 
   it('costs nothing for zero tokens', () => {
-    expect(calcCost('openai/gpt-4o', 0, 0)).toBe(0)
+    expect(calcCost('openai/gpt-6-sol', 0, 0)).toBe(0)
   })
 
   it('prices every allowlisted model above zero', () => {
@@ -414,8 +414,8 @@ describe('calcCost', () => {
   })
 
   it('scales linearly for small token counts', () => {
-    const one = calcCost('openai/gpt-4o-mini', 1000, 1000)
-    const ten = calcCost('openai/gpt-4o-mini', 10_000, 10_000)
+    const one = calcCost('openai/gpt-6-luna', 1000, 1000)
+    const ten = calcCost('openai/gpt-6-luna', 10_000, 10_000)
     expect(ten).toBeCloseTo(one * 10, 12)
   })
 })

@@ -1,23 +1,20 @@
 import type { Request, Response, NextFunction } from 'express'
 
-// Same sliding-window shape as rateLimit.ts, but keyed on userId instead of
-// IP. That difference is the whole point: rateLimit guards login against
-// brute force, this guards our provider keys against spend. An attacker with
-// one valid account rotating IPs defeats a per-IP limit but not this one.
-//
-// In-memory, so counters reset when Render restarts the instance and would
-// count separately across multiple instances. Acceptable for a spend guard
-// today; the `runs` table (backlog item 2) is where this becomes durable.
+// The app is public, so these quotas are what stands between a stranger and our
+// provider keys. In-memory: counters reset when Render restarts or spins down
+// the instance, and would count separately across multiple instances. The hard
+// limit on spend is therefore the credit cap set on the provider keys.
 interface QuotaOptions {
   windowMs:    number
   maxRequests: number
-  label:       string  // used in the 429 message, e.g. 'workflow runs'
+  label:       string  // used in the 429 message, e.g. 'workflow runs per hour'
+  keyOf:       (req: Request) => string
 }
 
-export function createUserQuota({ windowMs, maxRequests, label }: QuotaOptions) {
+export function createQuota({ windowMs, maxRequests, label, keyOf }: QuotaOptions) {
   const usage = new Map<string, { count: number; resetAt: number }>()
 
-  // Sweep expired entries so the map doesn't grow forever, matching rateLimit.ts.
+  // Sweep expired entries so the map doesn't grow forever.
   // unref() so this timer alone never keeps the process alive — without it a
   // test run (or any short-lived import of this module) hangs waiting on it.
   const sweep = setInterval(() => {
@@ -28,15 +25,8 @@ export function createUserQuota({ windowMs, maxRequests, label }: QuotaOptions) 
   }, windowMs)
   sweep.unref()
 
-  return function userQuota(req: Request, res: Response, next: NextFunction) {
-    // requireAuth must run before this — without it there is no userId to key on
-    // and every caller would share a single bucket.
-    const key = req.userId
-    if (!key) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
-
+  return function quota(req: Request, res: Response, next: NextFunction) {
+    const key = keyOf(req)
     const now = Date.now()
     const entry = usage.get(key)
 
@@ -49,7 +39,7 @@ export function createUserQuota({ windowMs, maxRequests, label }: QuotaOptions) 
     if (entry.count >= maxRequests) {
       const minutesLeft = Math.ceil((entry.resetAt - now) / 60_000)
       res.status(429).json({
-        error: `Quota exceeded — ${maxRequests} ${label} per hour. Try again in ${minutesLeft} min.`,
+        error: `Quota exceeded — ${maxRequests} ${label}. Try again in ${minutesLeft} min.`,
       })
       return
     }
@@ -59,12 +49,28 @@ export function createUserQuota({ windowMs, maxRequests, label }: QuotaOptions) 
   }
 }
 
+// Render sits behind Cloudflare, which overwrites CF-Connecting-IP with the real
+// caller. X-Forwarded-For is only appended to there, so a client can forge it.
+export function clientIp(req: Request): string {
+  return req.get('cf-connecting-ip') ?? req.ip ?? 'unknown'
+}
+
+const everyone = () => 'everyone'
+
 const HOUR = 60 * 60 * 1000
+const DAY  = 24 * HOUR
 
-// Runs are the expensive path (one provider call per node, sometimes two for
-// research nodes that search), so they get the tighter budget.
-export const runQuota  = createUserQuota({ windowMs: HOUR, maxRequests: 20, label: 'workflow runs' })
+// Runs are the expensive path (up to three provider calls per research node),
+// so they get the tighter budget. The per-IP quota goes first so that a caller
+// who is already blocked doesn't also use up the shared daily allowance.
+export const runQuota = [
+  createQuota({ windowMs: HOUR, maxRequests: 20,  label: 'workflow runs per hour', keyOf: clientIp }),
+  createQuota({ windowMs: DAY,  maxRequests: 100, label: 'workflow runs per day across all visitors', keyOf: everyone }),
+]
 
-// Planning is a single small gpt-4o-mini call and is cached by goal string,
+// Planning is a single small gpt-6-luna call and is cached by goal string,
 // so it can afford a looser cap.
-export const planQuota = createUserQuota({ windowMs: HOUR, maxRequests: 40, label: 'plan requests' })
+export const planQuota = [
+  createQuota({ windowMs: HOUR, maxRequests: 40,  label: 'plan requests per hour', keyOf: clientIp }),
+  createQuota({ windowMs: DAY,  maxRequests: 500, label: 'plan requests per day across all visitors', keyOf: everyone }),
+]

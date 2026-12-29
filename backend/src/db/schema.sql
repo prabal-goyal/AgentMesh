@@ -1,6 +1,8 @@
 -- IF NOT EXISTS makes this safe to re-run — no separate migration framework
 -- needed for a schema this small.
 
+-- users and workflows are unused while the app runs without login (workflows are
+-- saved in the browser). Kept so existing data survives and login can return.
 CREATE TABLE IF NOT EXISTS users (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email         TEXT NOT NULL UNIQUE,
@@ -32,7 +34,8 @@ CREATE INDEX IF NOT EXISTS workflows_user_id_idx ON workflows(user_id);
 -- every aggregate query groups by.
 CREATE TABLE IF NOT EXISTS runs (
   id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- Null for anonymous runs. The app has no login at the moment.
+  user_id             UUID REFERENCES users(id) ON DELETE CASCADE,
   goal                TEXT NOT NULL DEFAULT '',
   status              TEXT NOT NULL DEFAULT 'running'
                         CHECK (status IN ('running', 'success', 'error')),
@@ -46,6 +49,9 @@ CREATE TABLE IF NOT EXISTS runs (
   duration_ms         INTEGER,
   created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- For databases created while login was mandatory.
+ALTER TABLE runs ALTER COLUMN user_id DROP NOT NULL;
 
 CREATE TABLE IF NOT EXISTS node_runs (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),

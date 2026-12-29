@@ -1,44 +1,33 @@
-import express from 'express'
+import express, { type Request, type Response, type NextFunction } from 'express'
 import cors from 'cors'
 import 'dotenv/config'
 import planRouter from './routes/plan.js'
 import executeRouter from './routes/execute.js'
-import authRouter from './routes/auth.js'
-import workflowsRouter from './routes/workflows.js'
 
-// Fail fast — catch missing keys before any request is made
+// Surface missing keys at boot rather than on the first request
 if (!process.env.OPENAI_API_KEY)     console.warn('⚠️  OPENAI_API_KEY is not set')
 if (!process.env.OPENROUTER_API_KEY) console.warn('⚠️  OPENROUTER_API_KEY is not set')
 if (!process.env.TAVILY_API_KEY)     console.warn('⚠️  TAVILY_API_KEY is not set — web search disabled')
-if (!process.env.DATABASE_URL)       console.warn('⚠️  DATABASE_URL is not set — auth/storage disabled')
-
-// Unlike the warnings above, this one can't just be a warning: every request
-// to a protected route calls jwt.sign()/jwt.verify() with this secret, so a
-// missing value doesn't "disable" auth — it crashes the first request instead.
-// Fail at boot instead, where the problem is obvious.
-if (!process.env.JWT_SECRET) {
-  console.error('❌ JWT_SECRET is not set — cannot start with auth routes enabled')
-  process.exit(1)
-}
+if (!process.env.DATABASE_URL)       console.warn('⚠️  DATABASE_URL is not set — run logging disabled')
 
 const app = express()
 const PORT = process.env.PORT || 3001
 
-// Render puts the app behind a proxy — without this, req.ip is the proxy's
-// address for every request, which would make the auth rate limiter treat
-// all users as a single caller instead of limiting per-IP.
+// Render puts the app behind a proxy — without this, req.ip (the fallback key
+// for the per-IP quotas) is the proxy's address for every request.
 app.set('trust proxy', 1)
 
-const ALLOWED_ORIGINS = [
-  'https://agent-mesh-frontend-six.vercel.app',
-]
+// Comma-separated, so a new frontend URL needs a config change, not a deploy
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? 'https://agent-mesh-frontend-six.vercel.app')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/$/, ''))
 
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || origin.startsWith('http://localhost:') || ALLOWED_ORIGINS.includes(origin)) {
       callback(null, true)
     } else {
-      callback(new Error('Not allowed by CORS'))
+      callback(null, false)
     }
   }
 }))
@@ -50,8 +39,26 @@ app.get('/health', (_req, res) => {
 
 app.use('/api/plan', planRouter)
 app.use('/api/execute', executeRouter)
-app.use('/api/auth', authRouter)
-app.use('/api/workflows', workflowsRouter)
+
+// Express's default handler replies with an HTML page, which the frontend can't
+// read. Four parameters are how Express recognises an error handler.
+app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err)
+    return
+  }
+
+  // body-parser marks caller mistakes (bad JSON, body too large) with a 4xx
+  // status. Provider errors carry a status too, but those are our failure.
+  const isBadBody = err instanceof Error && 'type' in err && 'expose' in err && err.expose === true
+  if (isBadBody) {
+    res.status(400).json({ error: 'Request body is not valid JSON or is too large' })
+    return
+  }
+
+  console.error('Request failed:', err)
+  res.status(502).json({ error: 'The AI provider request failed. Please try again.' })
+})
 
 app.listen(PORT, () => {
   console.log(`Backend running on http://localhost:${PORT}`)

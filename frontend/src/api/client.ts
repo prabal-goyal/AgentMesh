@@ -1,13 +1,6 @@
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3001'
 
-// /api/plan and /api/execute are auth-gated on the backend — they spend
-// provider credits, so every call carries the caller's JWT. Same shape as
-// the helper in workflows.ts.
-function authHeaders(token: string) {
-  return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-}
-
-export async function generatePlan(token: string, goal: string): Promise<{
+export async function generatePlan(goal: string): Promise<{
   nodes: Array<{
     id: string
     type: string
@@ -24,7 +17,7 @@ export async function generatePlan(token: string, goal: string): Promise<{
 }> {
   const res = await fetch(`${API_BASE}/api/plan`, {
     method: 'POST',
-    headers: authHeaders(token),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ goal }),
   })
 
@@ -49,7 +42,6 @@ export type StreamEvent =
 // Opens a streaming connection and calls onEvent for every SSE event.
 // Uses fetch + ReadableStream instead of EventSource because we POST a body.
 export async function streamExecuteWorkflow(
-  token: string,
   payload: {
     nodes: Array<{ id: string; label: string; model: string; systemPrompt: string; nodeType?: string; condition?: string }>
     edges: Array<{ source: string; target: string; sourceHandle?: string }>
@@ -59,11 +51,11 @@ export async function streamExecuteWorkflow(
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/execute/stream`, {
     method: 'POST',
-    headers: authHeaders(token),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
 
-  // Auth, quota and validation all reject before the SSE stream opens, so a
+  // Quota and validation both reject before the SSE stream opens, so a
   // failure here is a normal JSON body — surface its message rather than a
   // bare status code.
   if (!res.ok) {

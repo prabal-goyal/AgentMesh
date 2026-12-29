@@ -3,19 +3,19 @@ import { useWorkflowStore }   from '../store/workflowStore'
 import { streamExecuteWorkflow } from '../api/client'
 
 const AVAILABLE_MODELS = [
-  'openai/gpt-4o',
-  'openai/gpt-4o-mini',
-  'anthropic/claude-sonnet-4-6',
-  'anthropic/claude-haiku-4-5',
-  'google/gemini-2.5-flash',
+  'openai/gpt-6-sol',
+  'openai/gpt-6-luna',
+  'anthropic/claude-sonnet-5.6',
+  'anthropic/claude-haiku-5.5',
+  'google/gemini-3.5-flash-lite',
 ]
 
 export function NodeConfigPanel() {
   const {
-    nodes, edges, selectedNodeId, token,
+    nodes, edges, selectedNodeId,
     goal: storeGoal,
     updateNodeData, deleteNode,
-    setNodeStatus, appendNodeOutput,
+    setNodeStatus, failNode, appendNodeOutput,
   } = useWorkflowStore()
 
   const node = nodes.find((n) => n.id === selectedNodeId)
@@ -37,10 +37,10 @@ export function NodeConfigPanel() {
 
   // ── Retry ────────────────────────────────────────────────────────────────
   async function handleRetry() {
-    if (!node || retrying || !token) return
+    if (!node || retrying) return
     setRetrying(true)
 
-    updateNodeData(node.id, { output: undefined, status: 'idle' })
+    updateNodeData(node.id, { output: undefined, error: undefined, status: 'idle' })
 
     const parentIds = edges
       .filter((e) => e.target === node.id)
@@ -63,7 +63,6 @@ export function NodeConfigPanel() {
 
     try {
       await streamExecuteWorkflow(
-        token,
         {
           nodes: [{
             id:           node.id,
@@ -79,11 +78,11 @@ export function NodeConfigPanel() {
         (event) => {
           if      (event.type === 'node_token') appendNodeOutput(event.nodeId, event.token)
           else if (event.type === 'node_done')  setNodeStatus(event.nodeId, 'done')
-          else if (event.type === 'error')      setNodeStatus(node.id, 'error')
+          else if (event.type === 'error')      failNode(node.id, event.message)
         }
       )
-    } catch {
-      setNodeStatus(node.id, 'error')
+    } catch (err) {
+      failNode(node.id, err instanceof Error ? err.message : 'Retry failed')
     } finally {
       setRetrying(false)
     }
@@ -187,6 +186,10 @@ export function NodeConfigPanel() {
             className="flex items-center justify-center gap-1.5 px-3 py-2 border border-[#e2e8f0] text-[#64748b] hover:border-[#94a3b8] hover:text-[#0f172a] hover:bg-[#f8fafc] disabled:opacity-40 text-[13px] rounded transition-all">
             {retrying ? 'Retrying…' : 'Retry Node'}
           </button>
+        )}
+
+        {data.error && (
+          <p role="alert" className="text-[12px] text-red-600 leading-relaxed break-words">{data.error}</p>
         )}
 
         {/* Output */}

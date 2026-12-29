@@ -3,16 +3,14 @@ import {
   streamExecuteWorkflow,
   type StreamEvent,
 } from '../lib/executor.js'
-import { requireAuth } from '../middleware/auth.js'
 import { runQuota } from '../middleware/runQuota.js'
 import { executeRequestSchema, formatIssues } from '../lib/validation.js'
 import { startRun, recordNodeRun, finalizeRun } from '../db/runs.js'
 
 const router = Router()
 
-// Every path below spends money on provider keys, so nothing here is public.
-// Order matters: requireAuth sets req.userId, which runQuota needs to key on.
-router.use(requireAuth, runQuota)
+// Public, but every path below spends money on provider keys, so it is capped.
+router.use(runQuota)
 
 // Streaming version — sends SSE events as each node runs.
 // The non-streaming POST / used to live here alongside it, kept "for reference"
@@ -39,10 +37,17 @@ router.post('/stream', async (req, res) => {
     'X-Accel-Buffering': 'no',  // prevents nginx from buffering
   })
 
+  // A visitor who closes the tab must not leave us paying for the rest of the
+  // workflow. 'close' also fires after a normal end(), hence the check.
+  const disconnected = new AbortController()
+  res.on('close', () => {
+    if (!res.writableEnded) disconnected.abort()
+  })
+
   // Instrumentation hangs off the event stream rather than living inside the
   // executor — that keeps lib/executor.ts free of any database import, which
   // matters because it's the part we most want to unit test.
-  const runId = await startRun(req.userId!, goal)
+  const runId = await startRun(goal)
   // Clock starts after the insert: duration_ms must measure the workflow, not
   // our own round-trip to Neon. Timing it the other way inflated a do-nothing
   // router run to 1.7s.
@@ -92,7 +97,7 @@ router.post('/stream', async (req, res) => {
   }
 
   try {
-    await streamExecuteWorkflow(nodes, edges, goal, send)
+    await streamExecuteWorkflow(nodes, edges, goal, send, disconnected.signal)
   } catch (err) {
     send({ type: 'error', message: err instanceof Error ? err.message : 'Unknown error' })
   } finally {
@@ -107,7 +112,7 @@ router.post('/stream', async (req, res) => {
       // allSettled, not all: recordNodeRun already swallows its own errors, but
       // a rejection here must not stop the run row being finalized.
       await Promise.allSettled(writes)
-      await finalizeRun(runId, failed ? 'error' : 'success', totals, durationMs)
+      await finalizeRun(runId, failed || disconnected.signal.aborted ? 'error' : 'success', totals, durationMs)
     }
   }
 })

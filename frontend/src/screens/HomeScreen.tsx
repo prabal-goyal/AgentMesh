@@ -1,10 +1,10 @@
-import { useRef, useState, useEffect } from 'react'
+import { useRef, useState } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { MyWorkflowsPanel } from '../components/MyWorkflowsPanel'
 
 const EXAMPLES = [
-  { label: 'Research top AI tools in 2025 and create a comparison report',       short: 'AI tools research report' },
-  { label: 'Write a blog post about climate tech startups in 2025',              short: 'Climate tech blog post' },
+  { label: 'Research the top AI tools and create a comparison report',           short: 'AI tools research report' },
+  { label: 'Write a blog post about the latest climate tech startups',           short: 'Climate tech blog post' },
   { label: 'Analyze a codebase and suggest concrete improvements with examples', short: 'Code review workflow' },
   { label: 'Research our competitors and write a detailed SWOT analysis',        short: 'Competitor SWOT analysis' },
 ]
@@ -15,20 +15,11 @@ export function HomeScreen() {
   const setScreen            = useWorkflowStore((s) => s.setScreen)
   const setWorkflow          = useWorkflowStore((s) => s.setWorkflow)
   const clearSidebarMessages = useWorkflowStore((s) => s.clearSidebarMessages)
-  const user                 = useWorkflowStore((s) => s.user)
-  const logout                = useWorkflowStore((s) => s.logout)
   const savedWorkflows        = useWorkflowStore((s) => s.savedWorkflows)
-  const refreshSavedWorkflows = useWorkflowStore((s) => s.refreshSavedWorkflows)
   const loadSavedWorkflow     = useWorkflowStore((s) => s.loadSavedWorkflow)
   const textareaRef          = useRef<HTMLTextAreaElement>(null)
 
   const [showWorkflowsPanel, setShowWorkflowsPanel] = useState(false)
-
-  // Loads the list once on mount so the Recent strip has data without
-  // requiring the user to open the My Workflows panel first
-  useEffect(() => {
-    refreshSavedWorkflows()
-  }, [refreshSavedWorkflows])
 
   function handleBuild() {
     if (!goal.trim()) return
@@ -75,19 +66,6 @@ export function HomeScreen() {
             className="ml-2 px-4 py-1.5 rounded text-[13px] font-medium bg-[#0f172a] text-white hover:bg-[#1e293b] transition-colors">
             Open Builder
           </button>
-
-          {/* HomeScreen only ever renders while logged in (see App.tsx's auth
-              gate), so user is never null here in practice — the check below
-              is just to satisfy the AuthUser | null type. */}
-          {user && (
-            <div className="flex items-center gap-2 ml-2 pl-3 border-l border-[#e2e8f0]">
-              <span className="text-[13px] text-[#64748b]">{user.email}</span>
-              <button onClick={logout}
-                className="px-3 py-1.5 rounded text-[13px] text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors">
-                Log out
-              </button>
-            </div>
-          )}
         </div>
       </nav>
 
@@ -114,7 +92,7 @@ export function HomeScreen() {
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleBuild() } }}
-            placeholder="Describe your task — e.g. Research the top YC W25 startups and write a summary report"
+            placeholder="Describe your task — e.g. Research the latest Y Combinator startups and write a summary report"
             rows={3}
             className="w-full bg-transparent text-[#0f172a] text-[15px] resize-none leading-[1.6] placeholder-[#94a3b8] outline-none px-4 pt-4"
           />

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { executeRequestSchema, planRequestSchema, formatIssues } from './validation.js'
-import { ALLOWED_MODELS } from './executor.js'
+import { ALLOWED_MODELS } from './models.js'
 
 // These schemas are the trust boundary: everything past them is treated as
 // safe, so a regression here is a security regression, not a cosmetic one.
@@ -8,7 +8,7 @@ import { ALLOWED_MODELS } from './executor.js'
 const node = (over: Record<string, unknown> = {}) => ({
   id: '1',
   label: 'Research',
-  model: 'google/gemini-2.5-flash',
+  model: 'google/gemini-3.5-flash-lite',
   systemPrompt: 'do the thing',
   nodeType: 'research',
   ...over,

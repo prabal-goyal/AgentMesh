@@ -1,4 +1,5 @@
 import { resolveModel } from './openrouter.js'
+import { MODELS, appendReasoning, outputOptions, type ReasoningDetail } from './models.js'
 import { searchWeb } from './tavily.js'
 import { withStallTimeout } from './stream.js'
 
@@ -123,22 +124,8 @@ export type StreamEvent =
   // nodeId is absent only for failures outside any node (e.g. a thrown wave)
   | { type: 'error'; message: string; nodeId?: string; durationMs?: number }
 
-// Prices in USD per 1 million tokens (input / output)
-const MODEL_PRICING: Record<string, { input: number; output: number }> = {
-  'google/gemini-2.5-flash':     { input: 0.15, output: 0.60 },
-  'anthropic/claude-haiku-4-5':  { input: 0.80, output: 4.00 },
-  'anthropic/claude-sonnet-4-6': { input: 3.00, output: 15.00 },
-  'openai/gpt-4o-mini':          { input: 0.15, output: 0.60 },
-  'openai/gpt-4o':               { input: 2.50, output: 10.00 },
-}
-
-// The pricing table doubles as the model allowlist: a model we can't price is a
-// model we won't run. This is what stops a caller from POSTing an arbitrary
-// (expensive) model name and having it billed to our keys at a reported $0.
-export const ALLOWED_MODELS = Object.keys(MODEL_PRICING)
-
 export function calcCost(model: string, inputTokens: number, outputTokens: number): number {
-  const p = MODEL_PRICING[model] ?? { input: 0, output: 0 }
+  const p = MODELS[model] ?? { input: 0, output: 0 }
   return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output
 }
 
@@ -216,9 +203,13 @@ interface NodeResult {
 
 // A model may need several rounds of searching to answer — "search, read the
 // result, search again for the gap". Bounded so a model that keeps calling the
-// tool cannot spend money forever; on the last round tools are withheld, which
+// tool cannot spend money forever; on the last round tool use is refused, which
 // forces a text answer rather than truncating mid-decision.
 const MAX_TOOL_ROUNDS = 3
+
+// Prompts ask for 200 words. The rest is headroom for models that can't switch
+// reasoning off, because reasoning counts against the same limit.
+const MAX_OUTPUT_TOKENS = 2_048
 
 // One in-progress tool call, assembled from streaming deltas.
 export interface PendingToolCall {
@@ -247,7 +238,8 @@ export async function runTool(call: PendingToolCall): Promise<string> {
 async function runNode(
   node: NodeInput,
   userMessage: string,
-  onEvent: (event: StreamEvent) => void
+  onEvent: (event: StreamEvent) => void,
+  signal?: AbortSignal
 ): Promise<NodeResult> {
   const { client, model } = resolveModel(node.model)
   const isResearch = node.nodeType === 'research'
@@ -276,6 +268,7 @@ async function runNode(
   // One controller per node. Aborting it cancels whichever provider request is
   // in flight, so a stalled stream releases its socket instead of lingering.
   const controller = new AbortController()
+  const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
   const guard = <T>(source: AsyncIterable<T>) =>
     withStallTimeout(source, {
       firstChunkMs: FIRST_CHUNK_TIMEOUT_MS,
@@ -301,23 +294,26 @@ async function runNode(
   })
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    // Tools are offered on every round except the last, so the budget ends with
-    // the model writing an answer instead of requesting a search we won't run.
-    const offerTools = isResearch && round < MAX_TOOL_ROUNDS - 1
+    // Tool use is refused on the last round, so the budget ends with the model
+    // writing an answer instead of requesting a search we won't run. The tool
+    // stays defined because some providers reject a history containing tool calls
+    // when the request defines no tools.
+    const toolChoice = round < MAX_TOOL_ROUNDS - 1 ? 'auto' as const : 'none' as const
 
     const stream = await client.chat.completions.create({
       model,
-      max_tokens: 1024,
+      ...outputOptions(node.model, MAX_OUTPUT_TOKENS),
       stream: true,
       stream_options: { include_usage: true },  // ask provider to return token counts in last chunk
-      ...(offerTools ? { tools: [SEARCH_WEB_TOOL], tool_choice: 'auto' as const } : {}),
+      ...(isResearch ? { tools: [SEARCH_WEB_TOOL], tool_choice: toolChoice } : {}),
       messages,
-    }, { signal: controller.signal })
+    }, { signal: requestSignal })
 
     let finishReason = ''
     // Keyed by the delta's index: a model can open several tool calls at once
     // and their argument fragments arrive interleaved, so [0] is not enough.
     const pending = new Map<number, PendingToolCall>()
+    const reasoning: ReasoningDetail[] = []
 
     for await (const chunk of guard(stream)) {
       // Usage arrives in a final chunk with choices:[] — capture then skip normal processing
@@ -330,6 +326,10 @@ async function runNode(
       if (!choice) continue
 
       if (choice.finish_reason) finishReason = choice.finish_reason
+
+      // OpenRouter extension, so the OpenAI SDK's delta type doesn't know it
+      const delta = choice.delta as { reasoning_details?: ReasoningDetail[] } | undefined
+      for (const fragment of delta?.reasoning_details ?? []) appendReasoning(reasoning, fragment)
 
       // Path A: model is writing a normal answer — emit the token
       const token = choice.delta?.content ?? ''
@@ -346,6 +346,11 @@ async function runNode(
         if (td.function?.arguments) call.arguments += td.function.arguments
         pending.set(td.index, call)
       }
+    }
+
+    // Spent the whole limit on reasoning. Without this the node would look done.
+    if (finishReason === 'length' && !fullOutput.trim()) {
+      throw new Error('The model reached its token limit before writing an answer')
     }
 
     // Model wrote an answer rather than asking for a tool — we're done.
@@ -374,7 +379,8 @@ async function runNode(
     // decision, then one tool message per call. The assistant message must have
     // content: null (not '') when it made a tool call, and every tool_call_id
     // must be answered or the next request is rejected.
-    messages.push({
+    // Reasoning goes back too: Gemini 3 and Claude tie their tool calls to it.
+    const assistantTurn = {
       role: 'assistant' as const,
       content: null,
       tool_calls: calls.map((call) => ({
@@ -382,7 +388,9 @@ async function runNode(
         type:     'function' as const,
         function: { name: call.name, arguments: call.arguments },
       })),
-    })
+      ...(reasoning.length > 0 ? { reasoning_details: reasoning } : {}),
+    }
+    messages.push(assistantTurn)
 
     calls.forEach((call, i) => {
       messages.push({
@@ -393,7 +401,7 @@ async function runNode(
     })
   }
 
-  // Budget exhausted. Tools were withheld on the final round, so this is only
+  // Budget exhausted. Tool use was refused on the final round, so this is only
   // reached if that round still ended in a tool_calls finish_reason.
   return finish()
 }
@@ -405,13 +413,16 @@ export async function streamExecuteWorkflow(
   nodes: NodeInput[],
   edges: EdgeInput[],
   goal: string,
-  onEvent: (event: StreamEvent) => void
+  onEvent: (event: StreamEvent) => void,
+  signal?: AbortSignal  // aborted when the caller goes away; stops further provider calls
 ): Promise<void> {
   const waves   = topoWaves(nodes, edges)
   const outputs: Record<string, string> = {}
   const skipped = new Set<string>()
 
   for (const wave of waves) {
+    if (signal?.aborted) return
+
     // Promise.allSettled — waits for every node in the wave, even if some fail.
     // Unlike Promise.all, a single node crash does not cancel the others.
     await Promise.allSettled(
@@ -449,7 +460,7 @@ export async function streamExecuteWorkflow(
         const nodeStartedAt = Date.now()
 
         try {
-          const { output, inputTokens, outputTokens, ttftMs, durationMs } = await runNode(node, userMessage, onEvent)
+          const { output, inputTokens, outputTokens, ttftMs, durationMs } = await runNode(node, userMessage, onEvent, signal)
           const cost = calcCost(node.model, inputTokens, outputTokens)
           outputs[node.id] = output.replace(/🔍 Searching: ".*?"\n\n/g, '')
           onEvent({ type: 'node_done',  nodeId: node.id, output })

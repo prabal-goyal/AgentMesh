@@ -15,6 +15,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   systemPrompt: string
   status: NodeStatus
   output?: string
+  error?: string      // why the last run of this node failed
   condition?: string  // only used by conditional nodes: e.g. "contains:approved"
 }
 

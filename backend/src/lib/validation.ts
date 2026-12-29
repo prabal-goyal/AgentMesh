@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { ALLOWED_MODELS, topoWaves, CyclicGraphError } from './executor.js'
+import { topoWaves, CyclicGraphError } from './executor.js'
+import { ALLOWED_MODELS } from './models.js'
 
 // These caps bound how much work a single request can buy. Without them a
 // caller can hand us a 500-node graph or a 1MB system prompt and we will

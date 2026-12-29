@@ -50,7 +50,7 @@ function getOpenRouter(): OpenAI {
 }
 
 // Picks the right client and normalizes the model name.
-// OpenAI models use "openai/gpt-4o" in our app but the OpenAI API expects just "gpt-4o".
+// OpenAI models use "openai/gpt-6-sol" in our app but the OpenAI API expects just "gpt-6-sol".
 // All other models go to OpenRouter with the full string unchanged.
 export function resolveModel(model: string): { client: OpenAI; model: string } {
   if (model.startsWith('openai/')) {

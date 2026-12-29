@@ -6,4 +6,12 @@ import { Pool } from 'pg'
 // serializing all queries through a single connection.
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  // A run waits for its first insert, so an unreachable database must fail fast
+  connectionTimeoutMillis: 5_000,
+})
+
+// Neon closes idle connections. pg reports that as an 'error' event, and an
+// unhandled one would take the whole process down.
+pool.on('error', (err) => {
+  console.error('⚠️  idle database connection lost —', err.message)
 })

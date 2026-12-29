@@ -33,6 +33,8 @@ export function ResultsScreen() {
   const skippedCount = nodes.filter((n) => n.data.status === 'skipped').length
   const totalDone    = nodes.filter((n) => n.data.status === 'done').length
 
+  const failedNodes  = nodes.filter((n) => n.data.status === 'error')
+
   // The final output is the last completed node that produced text
   const finalNode   = doneNodes[doneNodes.length - 1]
   const finalOutput = finalNode?.data.output ?? ''
@@ -77,11 +79,24 @@ export function ResultsScreen() {
 
         {/* ── Main output ── */}
         <div className="flex-1 overflow-y-auto p-8 border-r border-[#e2e8f0]">
+          {failedNodes.length > 0 && (
+            <div role="alert" className="rounded px-4 py-3 mb-5 text-[13px] text-red-600 bg-red-50 border border-red-200">
+              <p className="font-semibold">
+                {failedNodes.length} of {nodes.length} nodes failed
+              </p>
+              {failedNodes.map((n) => (
+                <p key={n.id} className="mt-1 break-words">{n.data.error ?? n.data.label}</p>
+              ))}
+            </div>
+          )}
+
           {/* Success badge */}
-          <div className="inline-flex items-center gap-2 rounded px-3 py-1.5 mb-5 text-[12px] font-semibold text-green-700 bg-green-50 border border-green-200">
-            <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
-            Completed{elapsedSeconds !== null ? ` in ${elapsedSeconds}s` : ' successfully'}
-          </div>
+          {failedNodes.length === 0 && (
+            <div className="inline-flex items-center gap-2 rounded px-3 py-1.5 mb-5 text-[12px] font-semibold text-green-700 bg-green-50 border border-green-200">
+              <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
+              Completed{elapsedSeconds !== null ? ` in ${elapsedSeconds}s` : ' successfully'}
+            </div>
+          )}
 
           <h1 className="text-[22px] font-bold text-[#0f172a] mb-2 leading-[1.2]">
             {goal || 'Workflow Output'}

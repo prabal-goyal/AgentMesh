@@ -1,0 +1,22 @@
+# Render Blueprint for the API. Dashboard > New > Blueprint, then pick this repo.
+services:
+  - type: web
+    name: agentmesh-api
+    runtime: node
+    plan: free
+    branch: master
+    buildCommand: corepack enable && pnpm install --frozen-lockfile
+    startCommand: pnpm --filter backend start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # sync: false makes Render ask for the value when the Blueprint is created
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false

@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import { useWorkflowStore }      from '../store/workflowStore'
 import { streamExecuteWorkflow } from '../api/client'
 import { Canvas }                from '../components/Canvas'
@@ -24,10 +24,10 @@ const STATUS_CFG = {
 
 export function BuilderScreen() {
   const {
-    nodes, edges, goal, token, screen, executing, selectedNodeId,
+    nodes, edges, goal, screen, executing, selectedNodeId,
     sidebarMessages, currentWorkflowName,
     resetExecution, setExecuting, setScreen, setRunTiming,
-    setNodeStatus, appendNodeOutput,
+    setNodeStatus, failNode, appendNodeOutput,
     recordNodeUsage, pushRunToHistory,
     addNode,
   } = useWorkflowStore()
@@ -40,8 +40,11 @@ export function BuilderScreen() {
     }
   })
 
-  const canRun    = nodes.length > 0 && !executing && !!token
+  const canRun    = nodes.length > 0 && !executing
   const isRunning = screen === 'running'
+
+  // A run refused before it started (quota, validation, server down)
+  const [runError, setRunError] = useState<string | null>(null)
 
   // Only nodes that have left idle state — shown in Live Output
   const activeNodes = nodes.filter((n) => n.data.status !== 'idle' || n.data.output)
@@ -51,8 +54,9 @@ export function BuilderScreen() {
     : 'Custom Workflow')
 
   async function handleRun() {
-    if (!canRun || !token) return
+    if (!canRun) return
 
+    setRunError(null)
     resetExecution()
     setExecuting(true)
     setScreen('running')
@@ -60,7 +64,6 @@ export function BuilderScreen() {
 
     try {
       await streamExecuteWorkflow(
-        token,
         {
           nodes: nodes.map((n) => ({
             id:           n.id,
@@ -88,14 +91,15 @@ export function BuilderScreen() {
           // The executor now says which node failed, so only that one turns
           // red. A node-less error still means the whole run died.
           else if (event.type === 'error') {
-            if (event.nodeId) setNodeStatus(event.nodeId, 'error')
-            else nodes.forEach((n) => setNodeStatus(n.id, 'error'))
+            if (event.nodeId) failNode(event.nodeId, event.message)
+            else nodes.forEach((n) => failNode(n.id, event.message))
           }
         }
       )
       setRunTiming(startTime, Date.now())
       setScreen('results')
-    } catch {
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : 'The run failed. Please try again.')
       nodes.forEach((n) => setNodeStatus(n.id, 'error'))
       setScreen('builder')
     } finally {
@@ -142,6 +146,12 @@ export function BuilderScreen() {
           Home
         </button>
       </div>
+
+      {runError && (
+        <p role="alert" className="px-4 py-2 text-[13px] text-red-600 bg-red-50 border-b border-red-200 flex-shrink-0">
+          {runError}
+        </p>
+      )}
 
       {/* ════ Body ════ */}
       <div className="flex flex-1 overflow-hidden">
