@@ -118,3 +118,20 @@ export function findFinalStep(nodes: WorkflowNode[], edges: Link[]): WorkflowNod
   const endpoints = finished.filter((n) => !edges.some((e) => e.source === n.id && finishedIds.has(e.target)))
   return endpoints.at(-1) ?? finished.at(-1)
 }
+
+// The finished steps whose work this step reads. Decisions are looked through,
+// as the backend does: they choose a path but have no work of their own.
+export function findInputSteps(stepId: string, nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
+  const inputs = edges
+    .filter((edge) => edge.target === stepId)
+    .flatMap((edge) => {
+      const source = nodes.find((n) => n.id === edge.source)
+      if (source?.data.status !== 'done') return []
+      if (source.data.nodeType !== 'conditional') return [source]
+
+      const answer   = source.data.output?.endsWith('YES') ? 'yes' : 'no'
+      const notTaken = edge.sourceHandle && edge.sourceHandle !== answer
+      return notTaken ? [] : findInputSteps(source.id, nodes, edges)
+    })
+  return [...new Set(inputs)]
+}

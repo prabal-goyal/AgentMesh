@@ -80,10 +80,6 @@ export function topoWaves(nodes: NodeInput[], edges: EdgeInput[]): NodeInput[][]
   return waves
 }
 
-export function getParentIds(nodeId: string, edges: EdgeInput[]): string[] {
-  return edges.filter((e) => e.target === nodeId).map((e) => e.source)
-}
-
 // Evaluates a simple condition string against the prior node's text output.
 // Format: "contains:keyword" or "not-contains:keyword". Empty = always true.
 export function evaluateCondition(condition: string, output: string): boolean {
@@ -97,21 +93,41 @@ export function evaluateCondition(condition: string, output: string): boolean {
   return true  // empty or unknown condition defaults to YES branch
 }
 
-// A node is skipped if it was explicitly pruned OR all of its parents are skipped.
-// The "all parents" rule cascades the skip down a chain: A → B → C, skip A → skip B → skip C.
-//
-// "All" rather than "any" is deliberate, and it is what makes branching work.
-// In the canonical Router pattern — Router →(yes) A, Router →(no) B, A → C, B → C —
-// taking the yes branch prunes B, so the join node C has one live parent and one
-// skipped one. Under an "any parent skipped" rule C would also be pruned and every
-// branching workflow would die at its join. Under "all", C runs on A's output,
-// which is the whole point of converging after a branch.
-// The cost is that C runs on partial context; buildUserMessage drops the parents
-// that contributed nothing and warns, rather than feeding the model empty stanzas.
-export function shouldSkip(nodeId: string, edges: EdgeInput[], skipped: Set<string>): boolean {
-  if (skipped.has(nodeId)) return true
-  const parentIds = edges.filter((e) => e.target === nodeId).map((e) => e.source)
-  return parentIds.length > 0 && parentIds.every((id) => skipped.has(id))
+// What a run knows so far about which paths are still in use.
+export interface Routing {
+  skipped: ReadonlySet<string>
+  decisions: ReadonlyMap<string, 'yes' | 'no'>
+}
+
+const NOTHING_ROUTED: Routing = { skipped: new Set(), decisions: new Map() }
+
+// No work travels along an edge whose source was skipped, or that belongs to
+// the answer its decision did not give.
+function isDeadEdge(edge: EdgeInput, { skipped, decisions }: Routing): boolean {
+  if (skipped.has(edge.source)) return true
+  const answer = decisions.get(edge.source)
+  if (answer === 'yes') return edge.sourceHandle === 'no'
+  if (answer === 'no')  return edge.sourceHandle === 'yes'
+  return false
+}
+
+// A node is skipped only when every edge into it is dead. Judging edges rather
+// than nodes matters for a decision that reaches a step both directly and
+// through a detour: Decision -yes-> A -> C, Decision -no-> C. Answering yes
+// kills the direct edge, but C still has A to wait for and must run.
+export function shouldSkip(nodeId: string, edges: EdgeInput[], routing: Routing): boolean {
+  const incoming = edges.filter((e) => e.target === nodeId)
+  return incoming.length > 0 && incoming.every((e) => isDeadEdge(e, routing))
+}
+
+// The steps whose work a node should read. Decisions are looked through: they
+// only choose a path, so the step after one needs what the decision was
+// judging, not the word "yes".
+export function getInputIds(nodeId: string, edges: EdgeInput[], routing: Routing): string[] {
+  const ids = edges
+    .filter((e) => e.target === nodeId && !isDeadEdge(e, routing))
+    .flatMap((e) => (routing.decisions.has(e.source) ? getInputIds(e.source, edges, routing) : [e.source]))
+  return [...new Set(ids)]
 }
 
 export type StreamEvent =
@@ -135,17 +151,17 @@ export function buildUserMessage(
   nodes: NodeInput[],
   edges: EdgeInput[],
   outputs: Record<string, string>,
-  goal: string
+  goal: string,
+  routing: Routing = NOTHING_ROUTED
 ): string {
-  const parentIds = getParentIds(node.id, edges)
+  const parentIds = getInputIds(node.id, edges, routing)
   const rootMessage = `The workflow goal is: ${goal}\n\nComplete your task based on your role.`
 
   if (parentIds.length === 0) return rootMessage
 
   const label = (id: string) => nodes.find((n) => n.id === id)?.label ?? id
 
-  // A parent contributes nothing when it was pruned by a router or when it
-  // errored — neither leaves an entry in outputs. Including it anyway would emit
+  // A parent that errored leaves no entry in outputs. Including it anyway would emit
   // an empty "[Label]:" stanza: paid-for input tokens carrying no information,
   // and an invitation for the model to invent what belonged there.
   const contributing = parentIds.filter((id) => (outputs[id] ?? '').trim().length > 0)
@@ -157,7 +173,7 @@ export function buildUserMessage(
     )
   }
 
-  // Every upstream branch was pruned or failed. Falling back to the goal beats
+  // Every upstream step failed. Falling back to the goal beats
   // sending "Here is the output from the previous step:" followed by nothing.
   if (contributing.length === 0) return rootMessage
 
@@ -424,6 +440,8 @@ export async function streamExecuteWorkflow(
   const waves   = topoWaves(nodes, edges)
   const outputs: Record<string, string> = {}
   const skipped = new Set<string>()
+  const decisions = new Map<string, 'yes' | 'no'>()
+  const routing: Routing = { skipped, decisions }
 
   for (const wave of waves) {
     if (signal?.aborted) return
@@ -432,7 +450,7 @@ export async function streamExecuteWorkflow(
     // Unlike Promise.all, a single node crash does not cancel the others.
     await Promise.allSettled(
       wave.map(async (node) => {
-        if (shouldSkip(node.id, edges, skipped)) {
+        if (shouldSkip(node.id, edges, routing)) {
           skipped.add(node.id)
           onEvent({ type: 'node_skipped', nodeId: node.id })
           return
@@ -441,24 +459,16 @@ export async function streamExecuteWorkflow(
         if (node.nodeType === 'conditional') {
           onEvent({ type: 'node_start', nodeId: node.id, label: node.label })
 
-          const parentIds    = getParentIds(node.id, edges)
-          const parentOutput = parentIds.map((id) => outputs[id] ?? '').join('\n')
-          const conditionMet = evaluateCondition(node.condition ?? '', parentOutput)
-          const result       = conditionMet ? 'yes' : 'no'
-          const prunedHandle = conditionMet ? 'no'  : 'yes'
-
-          edges
-            .filter((e) => e.source === node.id && e.sourceHandle === prunedHandle)
-            .forEach((e) => skipped.add(e.target))
-
-          outputs[node.id] = result
+          const judged = getInputIds(node.id, edges, routing).map((id) => outputs[id] ?? '').join('\n')
+          const result = evaluateCondition(node.condition ?? '', judged) ? 'yes' : 'no'
+          decisions.set(node.id, result)
           onEvent({ type: 'node_done', nodeId: node.id, output: `Branch taken: ${result.toUpperCase()}` })
           return
         }
 
         // Regular AI node
         onEvent({ type: 'node_start', nodeId: node.id, label: node.label })
-        const userMessage = buildUserMessage(node, nodes, edges, outputs, goal)
+        const userMessage = buildUserMessage(node, nodes, edges, outputs, goal, routing)
 
         // Measured out here too, so a node that throws still reports how long
         // it burned before failing — otherwise failures vanish from latency data.

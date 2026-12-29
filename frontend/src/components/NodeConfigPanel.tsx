@@ -3,6 +3,7 @@ import { useWorkflowStore }      from '../store/workflowStore'
 import { streamExecuteWorkflow } from '../api/client'
 import { formatCondition, parseCondition } from '../lib/condition'
 import { ApiError, describeError, toErrorCode } from '../lib/errors'
+import { findInputSteps }        from '../lib/graph'
 import { splitOutput }           from '../lib/output'
 import { MODEL_CHOICES, ROLES }  from '../lib/roles'
 import { Button, ErrorNotice, FIELD_CLASS, RoleBadge } from './ui'
@@ -34,9 +35,8 @@ export function NodeConfigPanel() {
 
   // Runs this step alone, giving it what the steps before it produced last time.
   async function retryStep() {
-    const parents = edges.filter((e) => e.target === id).map((e) => nodes.find((n) => n.id === e.source))
-    const context = parents
-      .map((parent) => `[${parent?.data.label}]:\n${splitOutput(parent?.data.output).text || '(no output)'}`)
+    const context = findInputSteps(id, nodes, edges)
+      .map((input) => `[${input.data.label}]:\n${splitOutput(input.data.output).text}`)
       .join('\n\n---\n\n')
 
     setRetrying(true)

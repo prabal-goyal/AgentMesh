@@ -1,15 +1,16 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   topoWaves,
-  getParentIds,
   evaluateCondition,
   shouldSkip,
+  getInputIds,
   calcCost,
   buildUserMessage,
   runTool,
   CyclicGraphError,
   type NodeInput,
   type EdgeInput,
+  type Routing,
 } from './executor.js'
 import { ALLOWED_MODELS } from './models.js'
 
@@ -158,26 +159,6 @@ describe('topoWaves', () => {
   })
 })
 
-describe('getParentIds', () => {
-  const edges: EdgeInput[] = [
-    { source: '1', target: '3' },
-    { source: '2', target: '3' },
-    { source: '3', target: '4' },
-  ]
-
-  it('returns an empty list for a root node', () => {
-    expect(getParentIds('1', edges)).toEqual([])
-  })
-
-  it('returns the single parent of a chained node', () => {
-    expect(getParentIds('4', edges)).toEqual(['3'])
-  })
-
-  it('returns every parent of a join node', () => {
-    expect(getParentIds('3', edges)).toEqual(['1', '2'])
-  })
-})
-
 describe('evaluateCondition', () => {
   it('matches a contains: keyword', () => {
     expect(evaluateCondition('contains:approved', 'The draft is approved')).toBe(true)
@@ -211,62 +192,61 @@ describe('evaluateCondition', () => {
   })
 })
 
+const routing = (skipped: string[], decisions: Record<string, 'yes' | 'no'> = {}): Routing => ({
+  skipped: new Set(skipped),
+  decisions: new Map(Object.entries(decisions)),
+})
+
 describe('shouldSkip', () => {
-  const edges: EdgeInput[] = [
+  const join: EdgeInput[] = [
     { source: '1', target: '3' },
     { source: '2', target: '3' },
   ]
-
-  it('skips a node that was explicitly pruned', () => {
-    expect(shouldSkip('3', edges, new Set(['3']))).toBe(true)
-  })
+  const branch: EdgeInput[] = [
+    { source: 'r', target: 'a', sourceHandle: 'yes' },
+    { source: 'r', target: 'b', sourceHandle: 'no' },
+  ]
 
   it('does not skip a node with no parents', () => {
-    expect(shouldSkip('1', edges, new Set())).toBe(false)
+    expect(shouldSkip('1', join, routing([]))).toBe(false)
   })
 
-  it('cascades the skip when every parent was skipped', () => {
-    expect(shouldSkip('3', edges, new Set(['1', '2']))).toBe(true)
+  it('runs a join when only some parents were skipped', () => {
+    expect(shouldSkip('3', join, routing(['1']))).toBe(false)
   })
 
-  it('cascades down a chain', () => {
-    const chain: EdgeInput[] = [
-      { source: 'a', target: 'b' },
-      { source: 'b', target: 'c' },
+  it('skips a join when every parent was skipped', () => {
+    expect(shouldSkip('3', join, routing(['1', '2']))).toBe(true)
+  })
+
+  it('skips only the branch the decision did not take', () => {
+    expect(shouldSkip('a', branch, routing([], { r: 'yes' }))).toBe(false)
+    expect(shouldSkip('b', branch, routing([], { r: 'yes' }))).toBe(true)
+    expect(shouldSkip('a', branch, routing([], { r: 'no' }))).toBe(true)
+  })
+
+  it('treats an edge without a yes or no as always taken', () => {
+    expect(shouldSkip('a', [{ source: 'r', target: 'a' }], routing([], { r: 'no' }))).toBe(false)
+  })
+})
+
+describe('getInputIds', () => {
+  it('looks through a chain of decisions to the work being judged', () => {
+    const edges: EdgeInput[] = [
+      { source: 'draft', target: 'first' },
+      { source: 'first', target: 'second', sourceHandle: 'yes' },
+      { source: 'second', target: 'publish', sourceHandle: 'yes' },
     ]
-    const skipped = new Set(['a'])
-    expect(shouldSkip('b', chain, skipped)).toBe(true)
-    skipped.add('b')
-    expect(shouldSkip('c', chain, skipped)).toBe(true)
+    expect(getInputIds('publish', edges, routing([], { first: 'yes', second: 'yes' }))).toEqual(['draft'])
   })
 
-  // ── Intentional semantics (backlog item 6, decided) ───────────────────────
-  // "All parents" rather than "any parent" is what makes branching work. These
-  // replaced a characterization test that pinned this as an open question.
-  it('runs a join node when only some parents were skipped', () => {
-    expect(shouldSkip('3', edges, new Set(['1']))).toBe(false)
-  })
-
-  it('keeps a Router join alive on the branch that was taken', () => {
-    // Router(r) →yes A, Router(r) →no B, A → C, B → C. Taking yes prunes B.
-    const routerEdges: EdgeInput[] = [
-      { source: 'r', target: 'a', sourceHandle: 'yes' },
-      { source: 'r', target: 'b', sourceHandle: 'no' },
-      { source: 'a', target: 'c' },
-      { source: 'b', target: 'c' },
+  it('lists a step once when it arrives by two routes', () => {
+    const edges: EdgeInput[] = [
+      { source: 'draft', target: 'check' },
+      { source: 'draft', target: 'publish' },
+      { source: 'check', target: 'publish', sourceHandle: 'yes' },
     ]
-    const skipped = new Set(['b'])
-
-    expect(shouldSkip('a', routerEdges, skipped)).toBe(false)
-    expect(shouldSkip('c', routerEdges, skipped)).toBe(false) // the join still runs
-  })
-
-  it('prunes the join only when every branch was skipped', () => {
-    const routerEdges: EdgeInput[] = [
-      { source: 'a', target: 'c' },
-      { source: 'b', target: 'c' },
-    ]
-    expect(shouldSkip('c', routerEdges, new Set(['a', 'b']))).toBe(true)
+    expect(getInputIds('publish', edges, routing([], { check: 'yes' }))).toEqual(['draft'])
   })
 })
 

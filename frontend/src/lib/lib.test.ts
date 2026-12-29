@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { ApiError, describeError, errorFromResponse } from './errors'
 import { parseCondition, formatCondition } from './condition'
-import { findFinalStep, findProblem, planToGraph, wouldCreateLoop } from './graph'
+import { findFinalStep, findInputSteps, findProblem, planToGraph, wouldCreateLoop } from './graph'
 import { splitOutput, stripMarkdown, formatDuration } from './output'
 import type { WorkflowNode, WorkflowNodeData } from '../types/workflow'
 
@@ -76,6 +76,23 @@ describe('graph', () => {
   it('falls back to the last step that finished', () => {
     const nodes = [step('a', { status: 'done', output: 'x' }), step('b', { status: 'error' })]
     expect(findFinalStep(nodes, links)?.id).toBe('a')
+  })
+})
+
+describe('findInputSteps', () => {
+  it('reads the judged work through a decision, on the answer it gave', () => {
+    const nodes = [
+      step('draft', { status: 'done', output: 'the draft' }),
+      step('check', { status: 'done', nodeType: 'conditional', output: 'Branch taken: YES' }),
+      step('publish'), step('rewrite'),
+    ]
+    const edges = [
+      { id: '1', source: 'draft', target: 'check' },
+      { id: '2', source: 'check', target: 'publish', sourceHandle: 'yes' },
+      { id: '3', source: 'check', target: 'rewrite', sourceHandle: 'no' },
+    ]
+    expect(findInputSteps('publish', nodes, edges).map((n) => n.id)).toEqual(['draft'])
+    expect(findInputSteps('rewrite', nodes, edges)).toEqual([])
   })
 })
 
