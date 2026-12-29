@@ -1,232 +1,197 @@
 import { useState } from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { useWorkflowStore } from '../store/workflowStore'
+import { Markdown } from '../components/Markdown'
+import { AppHeader, Button, ErrorNotice, ReportLink, RoleBadge } from '../components/ui'
+import { findFinalStep } from '../lib/graph'
+import { formatCost, formatDuration, splitOutput } from '../lib/output'
+import { STATUS_TEXT, modelName } from '../lib/roles'
+import type { WorkflowNodeData } from '../types/workflow'
 
-function formatCost(cost: number): string {
-  if (cost === 0) return '$0.00'
-  if (cost < 0.0001) return '<$0.0001'
-  return `$${cost.toFixed(4)}`
+const COPIED_MESSAGE_MS = 2_000
+
+function downloadText(text: string) {
+  const url  = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'agentmesh-result.md'
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function headline(failed: number, hasResult: boolean): string {
+  if (failed === 0) return 'Your result is ready'
+  return hasResult ? 'Finished, but some steps failed' : 'This run didn’t finish'
+}
+
+function StepOutput({ data }: { data: WorkflowNodeData }) {
+  const { searches, text } = splitOutput(data.output)
+
+  if (data.status === 'error')   return <ErrorNotice error={{ title: `${data.label} didn’t finish`, detail: data.error ?? '' }} />
+  if (data.status === 'skipped') return <p className="text-muted">A decision sent the work another way, so this step wasn’t needed.</p>
+  if (data.status !== 'done')    return <p className="text-muted">This step hasn’t run yet.</p>
+
+  return (
+    <>
+      {searches.length > 0 && (
+        <p className="mb-5 max-w-[70ch] rounded-lg bg-research-soft px-4 py-2.5 text-sm leading-relaxed text-research">
+          Searched the web for {searches.map((query) => `“${query}”`).join(', ')}
+        </p>
+      )}
+      <Markdown>{text || 'This step finished without writing anything.'}</Markdown>
+    </>
+  )
 }
 
 export function ResultsScreen() {
   const {
-    nodes, goal,
-    runStartTime, runEndTime,
-    currentRunUsage, history,
-    setScreen, resetExecution, setWorkflow,
+    nodes, edges, goal, runStartTime, runEndTime, currentRunUsage,
+    setScreen, setWorkflow, setGoal, selectNode,
   } = useWorkflowStore()
 
-  const usageList          = Object.values(currentRunUsage)
-  const totalCost          = usageList.reduce((s, u) => s + u.cost, 0)
-  const totalInputTokens   = usageList.reduce((s, u) => s + u.inputTokens, 0)
-  const totalOutputTokens  = usageList.reduce((s, u) => s + u.outputTokens, 0)
+  const finalStep = findFinalStep(nodes, edges)
+  const [viewedId, setViewedId] = useState(finalStep?.id ?? nodes.find((n) => n.data.status === 'error')?.id ?? nodes[0]?.id)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
 
-  const [copied, setCopied] = useState(false)
+  const viewed    = nodes.find((n) => n.id === viewedId)
+  const viewedText = splitOutput(viewed?.data.output).text
+  const failed    = nodes.filter((n) => n.data.status === 'error')
+  const finished  = nodes.filter((n) => n.data.status === 'done').length
 
-  const elapsedSeconds =
-    runStartTime && runEndTime
-      ? Math.round((runEndTime - runStartTime) / 1000)
-      : null
+  const usage     = Object.values(currentRunUsage)
+  const totalCost = usage.reduce((sum, u) => sum + u.cost, 0)
+  const tokens    = usage.reduce((sum, u) => sum + u.inputTokens + u.outputTokens, 0)
 
-  const doneNodes    = nodes.filter((n) => n.data.status === 'done' && n.data.output)
-  const skippedCount = nodes.filter((n) => n.data.status === 'skipped').length
-  const totalDone    = nodes.filter((n) => n.data.status === 'done').length
-
-  const failedNodes  = nodes.filter((n) => n.data.status === 'error')
-
-  // The final output is the last completed node that produced text
-  const finalNode   = doneNodes[doneNodes.length - 1]
-  const finalOutput = finalNode?.data.output ?? ''
-
-  async function handleCopy() {
-    if (!finalOutput) return
-    await navigator.clipboard.writeText(finalOutput)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  async function copyResult() {
+    try {
+      await navigator.clipboard.writeText(viewedText)
+      setCopyState('copied')
+    } catch (err) {
+      console.error('Copy failed:', err)
+      setCopyState('failed')
+    }
+    setTimeout(() => setCopyState('idle'), COPIED_MESSAGE_MS)
   }
 
-  function handleNewWorkflow() {
+  function startNewTask() {
     setWorkflow([], [])
-    resetExecution()
+    setGoal('')
     setScreen('home')
   }
 
+  function openStep(id: string) {
+    selectNode(id)
+    setScreen('builder')
+  }
+
   return (
-    <div className="h-screen bg-white flex flex-col">
-      {/* ── Header ── */}
-      <div className="h-[52px] border-b border-[#e2e8f0] bg-white flex items-center px-5 gap-3 flex-shrink-0">
-        <button
-          onClick={() => setScreen('builder')}
-          className="px-3 py-1.5 rounded text-[12.5px] border border-[#e2e8f0] text-[#64748b] hover:border-[#94a3b8] hover:text-[#0f172a] transition-all">
-          Back to Builder
-        </button>
-
-        <div className="flex items-center gap-2 ml-auto">
-          <div className="w-5 h-5 bg-[#0f172a] rounded flex items-center justify-center text-white text-[9px] font-bold">A</div>
-          <span className="text-[13px] font-semibold text-[#0f172a]">Results</span>
+    <div className="flex min-h-screen flex-col bg-white">
+      <AppHeader onHome={startNewTask}>
+        <div className="ml-auto flex items-center gap-2">
+          <Button onClick={() => setScreen('builder')}>Back to workflow</Button>
+          <Button look="primary" onClick={startNewTask}>New task</Button>
         </div>
+      </AppHeader>
 
-        <button
-          onClick={handleNewWorkflow}
-          className="ml-auto px-4 py-1.5 rounded text-[13px] font-medium bg-[#0f172a] text-white hover:bg-[#1e293b] transition-colors">
-          New Workflow
-        </button>
-      </div>
-
-      {/* ── Body ── */}
-      <div className="flex flex-1 overflow-hidden">
-
-        {/* ── Main output ── */}
-        <div className="flex-1 overflow-y-auto p-8 border-r border-[#e2e8f0]">
-          {failedNodes.length > 0 && (
-            <div role="alert" className="rounded px-4 py-3 mb-5 text-[13px] text-red-600 bg-red-50 border border-red-200">
-              <p className="font-semibold">
-                {failedNodes.length} of {nodes.length} nodes failed
-              </p>
-              {failedNodes.map((n) => (
-                <p key={n.id} className="mt-1 break-words">{n.data.error ?? n.data.label}</p>
-              ))}
-            </div>
-          )}
-
-          {/* Success badge */}
-          {failedNodes.length === 0 && (
-            <div className="inline-flex items-center gap-2 rounded px-3 py-1.5 mb-5 text-[12px] font-semibold text-green-700 bg-green-50 border border-green-200">
-              <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
-              Completed{elapsedSeconds !== null ? ` in ${elapsedSeconds}s` : ' successfully'}
-            </div>
-          )}
-
-          <h1 className="text-[22px] font-bold text-[#0f172a] mb-2 leading-[1.2]">
-            {goal || 'Workflow Output'}
+      <main className="mx-auto grid w-full max-w-6xl flex-1 content-start gap-x-16 gap-y-10 px-4 pt-10 pb-16 sm:px-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="min-w-0">
+          <h1 className="text-3xl font-bold tracking-[-0.02em] text-balance sm:text-[38px]">
+            {headline(failed.length, finalStep !== undefined)}
           </h1>
-
-          {finalNode && (
-            <p className="text-[12px] text-[#94a3b8] mb-6">
-              Generated by{' '}
-              <span className="text-[#64748b]">{finalNode.data.label}</span>
-              {finalNode.data.model ? ` · ${finalNode.data.model}` : ''}
-            </p>
+          {goal && (
+            <blockquote className="mt-4 max-w-[70ch] border-l-2 border-brand pl-4 text-base leading-relaxed text-muted">{goal}</blockquote>
           )}
 
-          <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded px-5 py-5 text-[14px] text-[#374151] leading-[1.8]">
-            {finalOutput ? (
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                components={{
-                  h1: ({ children }) => <h1 className="text-[22px] font-bold text-[#0f172a] mt-6 mb-3 first:mt-0">{children}</h1>,
-                  h2: ({ children }) => <h2 className="text-[18px] font-bold text-[#0f172a] mt-5 mb-2">{children}</h2>,
-                  h3: ({ children }) => <h3 className="text-[15px] font-semibold text-[#0f172a] mt-4 mb-1">{children}</h3>,
-                  h4: ({ children }) => <h4 className="text-[14px] font-semibold text-[#334155] mt-3 mb-1">{children}</h4>,
-                  p:  ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
-                  ul: ({ children }) => <ul className="list-disc list-outside pl-5 mb-3 space-y-1">{children}</ul>,
-                  ol: ({ children }) => <ol className="list-decimal list-outside pl-5 mb-3 space-y-1">{children}</ol>,
-                  li: ({ children }) => <li className="leading-[1.7]">{children}</li>,
-                  strong: ({ children }) => <strong className="font-semibold text-[#0f172a]">{children}</strong>,
-                  hr: () => <hr className="my-4 border-[#e2e8f0]" />,
-                  table: ({ children }) => (
-                    <div className="overflow-x-auto mb-4">
-                      <table className="w-full text-[13px] border-collapse border border-[#e2e8f0] rounded">{children}</table>
+          {failed.length > 0 && finalStep && (
+            <div className="mt-6">
+              <ErrorNotice error={{
+                title:  failed.length === 1 ? `${failed[0].data.label} didn’t finish` : `${failed.length} steps didn’t finish`,
+                detail: 'The result below was written without their work, so it may be missing something.',
+              }}>
+                <Button onClick={() => openStep(failed[0].id)}>Open this step</Button>
+              </ErrorNotice>
+            </div>
+          )}
+
+          <section className="mt-8 border-t border-line pt-6" aria-label="Step result" aria-live="polite">
+            {viewed && (
+              <>
+                <div className="mb-6 flex flex-wrap items-center gap-3">
+                  <RoleBadge type={viewed.data.nodeType} />
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-base font-semibold">{viewed.data.label}</h2>
+                    {viewed.data.status === 'done' && viewed.data.model && <p className="text-[13px] text-muted">Written by {modelName(viewed.data.model)}</p>}
+                  </div>
+                  {viewed.data.status === 'done' && viewedText && (
+                    <div className="flex gap-2">
+                      <Button onClick={copyResult}>
+                        <span aria-live="polite">
+                          {copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Couldn’t copy' : 'Copy'}
+                        </span>
+                      </Button>
+                      <Button onClick={() => downloadText(viewedText)}>Download</Button>
                     </div>
-                  ),
-                  th: ({ children }) => <th className="bg-[#f1f5f9] text-left px-3 py-2 font-semibold text-[#0f172a] border border-[#e2e8f0]">{children}</th>,
-                  td: ({ children }) => <td className="px-3 py-2 border border-[#e2e8f0] text-[#374151]">{children}</td>,
-                  code: ({ children }) => <code className="bg-[#f1f5f9] text-[#0f172a] px-1.5 py-0.5 rounded text-[13px] font-mono">{children}</code>,
-                  pre: ({ children }) => <pre className="bg-[#0f172a] text-[#e2e8f0] p-4 rounded overflow-x-auto mb-3 text-[13px] font-mono leading-[1.6]">{children}</pre>,
-                }}
-              >
-                {finalOutput}
-              </ReactMarkdown>
-            ) : (
-              <span className="text-[#94a3b8] italic">No output generated.</span>
+                  )}
+                  {viewed.data.status === 'error' && <Button onClick={() => openStep(viewed.id)}>Open this step</Button>}
+                </div>
+                <StepOutput data={viewed.data} />
+              </>
             )}
-          </div>
+          </section>
         </div>
 
-        {/* ── Right sidebar ── */}
-        <div className="w-[280px] p-5 flex flex-col gap-3 flex-shrink-0 overflow-y-auto bg-[#f8fafc]">
-          {/* Stats card */}
-          <div className="bg-white border border-[#e2e8f0] rounded p-4">
-            <div className="text-[10px] font-semibold text-[#94a3b8] uppercase tracking-[.07em] mb-3">
-              Run Stats
-            </div>
-            {[
-              { k: 'Total time', v: elapsedSeconds !== null ? `${elapsedSeconds}s` : '—' },
-              { k: 'Nodes run',  v: `${totalDone} / ${nodes.length}` },
-              { k: 'Skipped',    v: skippedCount > 0 ? `${skippedCount}` : 'none' },
-              { k: 'Total cost', v: formatCost(totalCost) },
-              { k: 'Tokens in',  v: totalInputTokens > 0 ? totalInputTokens.toLocaleString() : '—' },
-              { k: 'Tokens out', v: totalOutputTokens > 0 ? totalOutputTokens.toLocaleString() : '—' },
-            ].map(({ k, v }) => (
-              <div key={k} className="flex justify-between items-center py-2 border-b border-[#f1f5f9] last:border-0 text-[13px]">
-                <span className="text-[#94a3b8]">{k}</span>
-                <span className="text-[#0f172a] font-semibold">{v}</span>
-              </div>
+        <aside className="self-start">
+          <h2 className="text-base font-semibold">Who did what</h2>
+          <ul className="mt-3 -mx-2 space-y-1">
+            {nodes.map(({ id, data }) => (
+              <li key={id}>
+                <button type="button" onClick={() => setViewedId(id)} aria-pressed={id === viewedId}
+                  className="flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors hover:bg-surface aria-pressed:bg-brand-soft">
+                  <RoleBadge type={data.nodeType} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-semibold">{data.label}</span>
+                    <span className={`block text-[13px] ${data.status === 'error' ? 'text-danger' : 'text-muted'}`}>
+                      {id === finalStep?.id ? 'Final result' : data.status === 'idle' ? 'Not run' : STATUS_TEXT[data.status]}
+                    </span>
+                  </span>
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
 
-          {/* Per-node cost breakdown */}
-          {usageList.length > 0 && (
-            <div className="bg-white border border-[#e2e8f0] rounded p-4">
-              <div className="text-[10px] font-semibold text-[#94a3b8] uppercase tracking-[.07em] mb-3">
-                Cost Breakdown
-              </div>
-              {usageList.map((u) => (
-                <div key={u.nodeId} className="py-2 border-b border-[#f1f5f9] last:border-0">
-                  <div className="flex justify-between items-center text-[13px]">
-                    <span className="text-[#0f172a] font-medium truncate max-w-[140px]">{u.label}</span>
-                    <span className="text-[#0f172a] font-semibold">{formatCost(u.cost)}</span>
-                  </div>
-                  <div className="text-[11px] text-[#94a3b8] mt-0.5">
-                    {u.inputTokens.toLocaleString()} in · {u.outputTokens.toLocaleString()} out
-                  </div>
-                </div>
-              ))}
-            </div>
+          <dl className="mt-6 grid grid-cols-[1fr_auto] gap-y-2 border-t border-line pt-5 text-sm">
+            <dt className="text-muted">Steps finished</dt>
+            <dd className="text-right font-semibold tabular-nums">{finished} of {nodes.length}</dd>
+            {runStartTime && runEndTime && (
+              <>
+                <dt className="text-muted">Time</dt>
+                <dd className="text-right font-semibold tabular-nums">{formatDuration(runEndTime - runStartTime)}</dd>
+              </>
+            )}
+            <dt className="text-muted">AI cost</dt>
+            <dd className="text-right font-semibold tabular-nums">{formatCost(totalCost)}</dd>
+          </dl>
+
+          {usage.length > 0 && (
+            <details className="mt-4 text-sm">
+              <summary className="cursor-pointer rounded text-muted hover:text-brand">Usage details</summary>
+              <ul className="mt-3 space-y-2">
+                {usage.map((u) => (
+                  <li key={u.nodeId} className="flex justify-between gap-3">
+                    <span className="truncate">{nodes.find((n) => n.id === u.nodeId)?.data.label}</span>
+                    <span className="shrink-0 text-muted tabular-nums">${u.cost.toFixed(5)}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 text-muted">{tokens.toLocaleString()} tokens in total</p>
+            </details>
           )}
 
-          {/* Session history */}
-          {history.length > 0 && (
-            <div className="bg-white border border-[#e2e8f0] rounded p-4">
-              <div className="text-[10px] font-semibold text-[#94a3b8] uppercase tracking-[.07em] mb-3">
-                Session History
-              </div>
-              {history.map((run) => (
-                <div key={run.id} className="py-2 border-b border-[#f1f5f9] last:border-0">
-                  <div className="flex justify-between items-center text-[12px]">
-                    <span className="text-[#374151] truncate max-w-[160px]">{run.goal}</span>
-                    <span className="text-[#64748b] font-medium">{formatCost(run.totalCost)}</span>
-                  </div>
-                  <div className="text-[11px] text-[#94a3b8] mt-0.5">
-                    {run.nodes.length} node{run.nodes.length !== 1 ? 's' : ''} · {new Date(run.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Action buttons */}
-          <button
-            onClick={handleCopy}
-            disabled={!finalOutput}
-            className="w-full py-2.5 rounded text-[13px] font-medium border border-[#e2e8f0] text-[#64748b] hover:border-[#94a3b8] hover:text-[#0f172a] disabled:opacity-40 transition-all bg-white">
-            {copied ? 'Copied!' : 'Copy Output'}
-          </button>
-
-          <button
-            onClick={() => setScreen('builder')}
-            className="w-full py-2.5 rounded text-[13px] font-semibold bg-[#0f172a] text-white hover:bg-[#1e293b] transition-colors">
-            Edit Workflow
-          </button>
-
-          <button
-            onClick={handleNewWorkflow}
-            className="w-full py-2.5 rounded text-[13px] font-medium border border-[#e2e8f0] text-[#64748b] hover:border-[#94a3b8] hover:text-[#0f172a] transition-all bg-white">
-            New Workflow
-          </button>
-        </div>
-      </div>
+          <p className="mt-6 border-t border-line pt-5 text-[13px] leading-relaxed text-muted">
+            AI can be wrong. Check important facts before you rely on them.
+          </p>
+          <p className="mt-3"><ReportLink /></p>
+        </aside>
+      </main>
     </div>
   )
 }

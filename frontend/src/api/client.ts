@@ -1,6 +1,8 @@
+import { ApiError, errorFromResponse, type ErrorCode } from '../lib/errors'
+
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3001'
 
-export async function generatePlan(goal: string): Promise<{
+export interface Plan {
   nodes: Array<{
     id: string
     type: string
@@ -14,17 +16,16 @@ export async function generatePlan(goal: string): Promise<{
     target: string
     sourceHandle?: string  // 'yes' or 'no' for edges from conditional nodes
   }>
-}> {
+}
+
+export async function generatePlan(goal: string): Promise<Plan> {
   const res = await fetch(`${API_BASE}/api/plan`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ goal }),
   })
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Unknown error' }))
-    throw new Error(err.error ?? `Server error ${res.status}`)
-  }
+  if (!res.ok) throw await errorFromResponse(res)
 
   return res.json()
 }
@@ -37,7 +38,7 @@ export type StreamEvent =
   | { type: 'node_skipped'; nodeId: string }
   | { type: 'run_usage';    nodeId: string; model: string; inputTokens: number; outputTokens: number; cost: number; ttftMs: number | null; durationMs: number }
   | { type: 'done' }
-  | { type: 'error'; message: string; nodeId?: string; durationMs?: number }
+  | { type: 'error'; code: ErrorCode; nodeId?: string; durationMs?: number }
 
 // Opens a streaming connection and calls onEvent for every SSE event.
 // Uses fetch + ReadableStream instead of EventSource because we POST a body.
@@ -47,26 +48,25 @@ export async function streamExecuteWorkflow(
     edges: Array<{ source: string; target: string; sourceHandle?: string }>
     goal: string
   },
-  onEvent: (event: StreamEvent) => void
+  onEvent: (event: StreamEvent) => void,
+  signal?: AbortSignal
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/execute/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal,
   })
 
   // Quota and validation both reject before the SSE stream opens, so a
-  // failure here is a normal JSON body — surface its message rather than a
-  // bare status code.
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Unknown error' }))
-    throw new Error(err.error ?? `Server error ${res.status}`)
-  }
-  if (!res.body) throw new Error('Server returned an empty stream')
+  // failure here is a normal JSON body.
+  if (!res.ok) throw await errorFromResponse(res)
+  if (!res.body) throw new ApiError('interrupted')
 
   const reader  = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer    = ''
+  let finished  = false
 
   while (true) {
     const { done, value } = await reader.read()
@@ -82,11 +82,12 @@ export async function streamExecuteWorkflow(
     for (const part of parts) {
       const dataLine = part.split('\n').find((l) => l.startsWith('data: '))
       if (!dataLine) continue
-      try {
-        onEvent(JSON.parse(dataLine.slice(6)) as StreamEvent)
-      } catch {
-        // skip malformed events
-      }
+      const event = JSON.parse(dataLine.slice(6)) as StreamEvent
+      if (event.type === 'done') finished = true
+      onEvent(event)
     }
   }
+
+  // The server always sends 'done' last, so a stream without it was cut off.
+  if (!finished) throw new ApiError('interrupted')
 }

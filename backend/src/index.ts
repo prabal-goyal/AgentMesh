@@ -1,6 +1,7 @@
 import express, { type Request, type Response, type NextFunction } from 'express'
 import cors from 'cors'
 import 'dotenv/config'
+import { classifyError } from './lib/errors.js'
 import planRouter from './routes/plan.js'
 import executeRouter from './routes/execute.js'
 
@@ -52,12 +53,12 @@ app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
   // status. Provider errors carry a status too, but those are our failure.
   const isBadBody = err instanceof Error && 'type' in err && 'expose' in err && err.expose === true
   if (isBadBody) {
-    res.status(400).json({ error: 'Request body is not valid JSON or is too large' })
+    res.status(400).json({ code: 'invalid_request', error: 'Request body is not valid JSON or is too large' })
     return
   }
 
   console.error('Request failed:', err)
-  res.status(502).json({ error: 'The AI provider request failed. Please try again.' })
+  res.status(502).json({ code: classifyError(err), error: 'The AI provider request failed. Please try again.' })
 })
 
 app.listen(PORT, () => {

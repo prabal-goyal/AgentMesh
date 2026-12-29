@@ -1,76 +1,71 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
 @import "tailwindcss";
 
-* { box-sizing: border-box; }
+@theme {
+  --font-sans: 'Schibsted Grotesk', system-ui, sans-serif;
 
-body {
-  margin: 0;
-  font-family: 'Inter', system-ui, sans-serif;
-  background: #ffffff;
-  color: #0f172a;
-}
+  --color-ink:        #14251f;
+  --color-muted:      #55675f;
+  --color-line:       #d9e3de;
+  --color-surface:    #f3f7f5;
+  --color-brand:      #0b5a4c;
+  --color-brand-dark: #07443a;
+  --color-brand-soft: #e1f0eb;
 
-#root {
-  width: 100%;
-  height: 100vh;
-}
+  --color-danger:      #a8271f;
+  --color-danger-soft: #fdf0ee;
 
-/* ── Thin, minimal scrollbars ── */
-*::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 2px;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
-}
-*::-webkit-scrollbar-corner {
-  background: transparent;
-}
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #cbd5e1 transparent;
+  --color-research:      #2458b8;
+  --color-research-soft: #e6eefb;
+  --color-writer:        #7b3fa3;
+  --color-writer-soft:   #f3eaf9;
+  --color-critic:        #9a4b07;
+  --color-critic-soft:   #fcefdf;
+  --color-custom:        #43586a;
+  --color-custom-soft:   #e9eef2;
+  --color-decision:      #0c6b7c;
+  --color-decision-soft: #e0f2f5;
 }
 
-/* ── Screen enter animation ── */
-@keyframes stepIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
+@layer base {
+  body {
+    margin: 0;
+    background: #ffffff;
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+
+  button:not(:disabled),
+  select { cursor: pointer; }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+
+  ::placeholder { color: #6f8078; opacity: 1; }
 }
 
-/* ── React Flow light overrides ── */
+/* The handoff line: work travelling along it while a step is running */
+@keyframes handoff {
+  from { transform: translateY(-100%); }
+  to   { transform: translateY(300%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* React Flow */
+.react-flow {
+  --xy-background-color: var(--color-surface);
+  --xy-edge-stroke: #8ba59b;
+  --xy-edge-stroke-width: 2;
+  --xy-connectionline-stroke: var(--color-brand);
+  --xy-connectionline-stroke-width: 2;
+  --xy-controls-button-color: var(--color-muted);
+  --xy-controls-button-border-color: var(--color-line);
+}
 .react-flow__attribution { display: none; }
-
-.react-flow__controls {
-  background: #ffffff !important;
-  border: 1px solid #e2e8f0 !important;
-  box-shadow: 0 1px 4px rgba(0,0,0,.06) !important;
-  border-radius: 4px !important;
-}
-.react-flow__controls-button {
-  background: #ffffff !important;
-  border-bottom: 1px solid #e2e8f0 !important;
-  color: #64748b !important;
-}
-.react-flow__controls-button:hover {
-  background: #f8fafc !important;
-  color: #0f172a !important;
-}
-.react-flow__controls-button:last-child {
-  border-bottom: none !important;
-}
-.react-flow__edge-path {
-  stroke: #94a3b8;
-}
-.react-flow__connection-path {
-  stroke: #4f46e5;
-}
-.react-flow__edge-label {
-  font-family: 'Inter', system-ui, sans-serif;
-}

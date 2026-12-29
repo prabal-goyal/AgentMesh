@@ -46,7 +46,7 @@ export function RunButton() {
           else if (event.type === 'error') {
             if (event.nodeId) setNodeStatus(event.nodeId, 'error')
             else nodes.forEach((n) => setNodeStatus(n.id, 'error'))
-            console.error('Execution error:', event.message)
+            console.error('Execution error:', event.code)
           }
         }
       )

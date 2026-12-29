@@ -5,6 +5,7 @@ const STORAGE_KEY = 'agentmesh_workflows'
 export interface SavedWorkflow {
   id:        string
   name:      string
+  goal?:     string  // absent on workflows saved before this was added
   updatedAt: string
   graph:     { nodes: WorkflowNode[]; edges: WorkflowEdge[] }
 }

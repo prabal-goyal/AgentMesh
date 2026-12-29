@@ -38,7 +38,7 @@ function call(mw: ReturnType<typeof createQuota>, ip?: string) {
 
 const HOUR = 60 * 60 * 1000
 const newQuota = (maxRequests = 3) =>
-  createQuota({ windowMs: HOUR, maxRequests, label: 'test runs per hour', keyOf: clientIp })
+  createQuota({ windowMs: HOUR, maxRequests, label: 'test runs per hour', keyOf: clientIp, code: 'visitor_limit' })
 
 describe('createQuota', () => {
   beforeEach(() => { vi.useFakeTimers() })
@@ -113,7 +113,7 @@ describe('createQuota', () => {
 
   it('shares one budget across callers when keyed on a constant', () => {
     const quota = createQuota({
-      windowMs: HOUR, maxRequests: 2, label: 'test runs per hour', keyOf: () => 'everyone',
+      windowMs: HOUR, maxRequests: 2, label: 'test runs per hour', keyOf: () => 'everyone', code: 'daily_limit',
     })
     call(quota, 'ip-a')
     call(quota, 'ip-b')

@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from 'express'
+import type { ErrorCode } from '../lib/errors.js'
 
 // The app is public, so these quotas are what stands between a stranger and our
 // provider keys. In-memory: counters reset when Render restarts or spins down
@@ -9,9 +10,10 @@ interface QuotaOptions {
   maxRequests: number
   label:       string  // used in the 429 message, e.g. 'workflow runs per hour'
   keyOf:       (req: Request) => string
+  code:        ErrorCode
 }
 
-export function createQuota({ windowMs, maxRequests, label, keyOf }: QuotaOptions) {
+export function createQuota({ windowMs, maxRequests, label, keyOf, code }: QuotaOptions) {
   const usage = new Map<string, { count: number; resetAt: number }>()
 
   // Sweep expired entries so the map doesn't grow forever.
@@ -39,6 +41,8 @@ export function createQuota({ windowMs, maxRequests, label, keyOf }: QuotaOption
     if (entry.count >= maxRequests) {
       const minutesLeft = Math.ceil((entry.resetAt - now) / 60_000)
       res.status(429).json({
+        code,
+        retryInMinutes: minutesLeft,
         error: `Quota exceeded — ${maxRequests} ${label}. Try again in ${minutesLeft} min.`,
       })
       return
@@ -64,13 +68,13 @@ const DAY  = 24 * HOUR
 // so they get the tighter budget. The per-IP quota goes first so that a caller
 // who is already blocked doesn't also use up the shared daily allowance.
 export const runQuota = [
-  createQuota({ windowMs: HOUR, maxRequests: 20,  label: 'workflow runs per hour', keyOf: clientIp }),
-  createQuota({ windowMs: DAY,  maxRequests: 100, label: 'workflow runs per day across all visitors', keyOf: everyone }),
+  createQuota({ windowMs: HOUR, maxRequests: 20,  label: 'workflow runs per hour', keyOf: clientIp, code: 'visitor_limit' }),
+  createQuota({ windowMs: DAY,  maxRequests: 100, label: 'workflow runs per day across all visitors', keyOf: everyone, code: 'daily_limit' }),
 ]
 
 // Planning is a single small gpt-6-luna call and is cached by goal string,
 // so it can afford a looser cap.
 export const planQuota = [
-  createQuota({ windowMs: HOUR, maxRequests: 40,  label: 'plan requests per hour', keyOf: clientIp }),
-  createQuota({ windowMs: DAY,  maxRequests: 500, label: 'plan requests per day across all visitors', keyOf: everyone }),
+  createQuota({ windowMs: HOUR, maxRequests: 40,  label: 'plan requests per hour', keyOf: clientIp, code: 'visitor_limit' }),
+  createQuota({ windowMs: DAY,  maxRequests: 500, label: 'plan requests per day across all visitors', keyOf: everyone, code: 'daily_limit' }),
 ]

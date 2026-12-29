@@ -5,6 +5,7 @@ import {
 } from '../lib/executor.js'
 import { runQuota } from '../middleware/runQuota.js'
 import { executeRequestSchema, formatIssues } from '../lib/validation.js'
+import { classifyError } from '../lib/errors.js'
 import { startRun, recordNodeRun, finalizeRun } from '../db/runs.js'
 
 const router = Router()
@@ -23,7 +24,7 @@ router.post('/stream', async (req, res) => {
   const parsed = executeRequestSchema.safeParse(req.body)
 
   if (!parsed.success) {
-    res.status(400).json({ error: formatIssues(parsed.error) })
+    res.status(400).json({ code: 'invalid_request', error: formatIssues(parsed.error) })
     return
   }
 
@@ -99,7 +100,8 @@ router.post('/stream', async (req, res) => {
   try {
     await streamExecuteWorkflow(nodes, edges, goal, send, disconnected.signal)
   } catch (err) {
-    send({ type: 'error', message: err instanceof Error ? err.message : 'Unknown error' })
+    console.error('Run failed:', err)
+    send({ type: 'error', code: classifyError(err) })
   } finally {
     // Stop the clock before any bookkeeping, and close the stream before it
     // too — the client already has its 'done' event, so it shouldn't wait on

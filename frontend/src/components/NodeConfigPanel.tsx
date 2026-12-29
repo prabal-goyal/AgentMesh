@@ -1,220 +1,147 @@
-import { useState, useRef, useEffect } from 'react'
-import { useWorkflowStore }   from '../store/workflowStore'
+import { useState } from 'react'
+import { useWorkflowStore }      from '../store/workflowStore'
 import { streamExecuteWorkflow } from '../api/client'
+import { formatCondition, parseCondition } from '../lib/condition'
+import { ApiError, describeError, toErrorCode } from '../lib/errors'
+import { splitOutput }           from '../lib/output'
+import { MODEL_CHOICES, ROLES }  from '../lib/roles'
+import { Button, ErrorNotice, FIELD_CLASS, RoleBadge } from './ui'
 
-const AVAILABLE_MODELS = [
-  'openai/gpt-6-sol',
-  'openai/gpt-6-luna',
-  'anthropic/claude-sonnet-5.6',
-  'anthropic/claude-haiku-5.5',
-  'google/gemini-3.5-flash-lite',
-]
+// Limits the backend enforces, so the form can't produce a rejected run
+const MAX_NAME_LENGTH         = 200
+const MAX_INSTRUCTIONS_LENGTH = 8_000
+const MAX_WORD_LENGTH         = 100
+
+const LABEL_CLASS = 'mb-1.5 block text-sm font-semibold'
 
 export function NodeConfigPanel() {
   const {
-    nodes, edges, selectedNodeId,
-    goal: storeGoal,
-    updateNodeData, deleteNode,
+    nodes, edges, selectedNodeId, goal,
+    updateNodeData, deleteNode, selectNode,
     setNodeStatus, failNode, appendNodeOutput,
   } = useWorkflowStore()
 
-  const node = nodes.find((n) => n.id === selectedNodeId)
-
   const [retrying, setRetrying] = useState(false)
-  const [copied,   setCopied]   = useState(false)
-
-  const outputRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (outputRef.current) {
-      outputRef.current.scrollTop = outputRef.current.scrollHeight
-    }
-  }, [node?.data.output])
-
+  const node = nodes.find((n) => n.id === selectedNodeId)
   if (!node) return null
 
-  const { data } = node
+  const { id, data } = node
+  const role         = ROLES[data.nodeType]
+  const isDecision   = data.nodeType === 'conditional'
+  const condition    = parseCondition(data.condition)
+  const output       = splitOutput(data.output).text
+  const canRetry     = !isDecision && (data.status === 'done' || data.status === 'error')
 
-  // ── Retry ────────────────────────────────────────────────────────────────
-  async function handleRetry() {
-    if (!node || retrying) return
+  // Runs this step alone, giving it what the steps before it produced last time.
+  async function retryStep() {
+    const parents = edges.filter((e) => e.target === id).map((e) => nodes.find((n) => n.id === e.source))
+    const context = parents
+      .map((parent) => `[${parent?.data.label}]:\n${splitOutput(parent?.data.output).text || '(no output)'}`)
+      .join('\n\n---\n\n')
+
     setRetrying(true)
-
-    updateNodeData(node.id, { output: undefined, error: undefined, status: 'idle' })
-
-    const parentIds = edges
-      .filter((e) => e.target === node.id)
-      .map((e) => e.source)
-
-    let retryGoal: string
-    if (parentIds.length === 0) {
-      retryGoal = storeGoal || 'Complete your task.'
-    } else {
-      const context = parentIds
-        .map((id) => {
-          const parent = nodes.find((n) => n.id === id)
-          return `[${parent?.data.label ?? id}]:\n${parent?.data.output ?? '(no output)'}`
-        })
-        .join('\n\n---\n\n')
-      retryGoal = `[CONTEXT FROM PREVIOUS STEPS]\n${context}`
-    }
-
-    setNodeStatus(node.id, 'running')
+    updateNodeData(id, { output: undefined, error: undefined, status: 'running' })
 
     try {
       await streamExecuteWorkflow(
         {
-          nodes: [{
-            id:           node.id,
-            label:        data.label,
-            model:        data.model,
-            systemPrompt: data.systemPrompt,
-            nodeType:     data.nodeType,
-            condition:    data.condition as string | undefined,
-          }],
+          nodes: [{ id, label: data.label, model: data.model, systemPrompt: data.systemPrompt, nodeType: data.nodeType }],
           edges: [],
-          goal:  retryGoal,
+          goal:  context ? `[CONTEXT FROM PREVIOUS STEPS]\n${context}` : goal,
         },
         (event) => {
-          if      (event.type === 'node_token') appendNodeOutput(event.nodeId, event.token)
-          else if (event.type === 'node_done')  setNodeStatus(event.nodeId, 'done')
-          else if (event.type === 'error')      failNode(node.id, event.message)
+          if      (event.type === 'node_token') appendNodeOutput(id, event.token)
+          else if (event.type === 'node_done')  setNodeStatus(id, 'done')
+          else if (event.type === 'error')      throw new ApiError(toErrorCode(event.code))
         }
       )
     } catch (err) {
-      failNode(node.id, err instanceof Error ? err.message : 'Retry failed')
+      console.error('Retrying a step failed:', err)
+      failNode(id, describeError(err).detail)
     } finally {
       setRetrying(false)
     }
   }
 
-  // ── Copy ─────────────────────────────────────────────────────────────────
-  async function handleCopy() {
-    if (!data.output) return
-    await navigator.clipboard.writeText(data.output)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-
-  const hasOutput = data.output !== undefined && data.output !== ''
-  const isRunning = data.status === 'running'
-  const isDone    = data.status === 'done'
-  const isError   = data.status === 'error'
-
   return (
-    <aside className="w-72 border-l border-[#e2e8f0] bg-white flex flex-col flex-shrink-0">
-      {/* ── Header ── */}
-      <div className="px-4 py-3.5 border-b border-[#e2e8f0] flex items-start justify-between flex-shrink-0">
-        <div>
-          <p className="text-[10px] font-semibold text-[#94a3b8] uppercase tracking-[.07em]">
-            Node Config
-          </p>
-          <p className="text-[13px] font-semibold text-[#0f172a] mt-1 capitalize">
-            {data.nodeType} node
-          </p>
+    <aside aria-label="Step settings"
+      className="fixed inset-x-0 bottom-0 z-10 flex max-h-[75vh] flex-col rounded-t-2xl border-t border-line bg-white shadow-2xl
+        md:static md:max-h-none md:w-[340px] md:shrink-0 md:rounded-none md:border-t-0 md:border-l md:shadow-none">
+      <div className="flex items-center gap-3 border-b border-line py-3 pr-2 pl-5">
+        <RoleBadge type={data.nodeType} />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[15px] font-semibold">{role.name}</h2>
+          <p className="text-[13px] leading-snug text-muted">{role.does}</p>
         </div>
-        <button
-          onClick={() => deleteNode(node.id)}
-          className="text-[12px] text-red-400 hover:text-red-600 hover:bg-red-50 px-2 py-1 rounded transition-colors">
-          Delete
-        </button>
+        <Button look="quiet" onClick={() => selectNode(null)}>Close</Button>
       </div>
 
-      {/* ── Fields ── */}
-      <div className="p-4 flex flex-col gap-4 overflow-y-auto flex-1">
-
-        {/* Label */}
-        <div className="flex flex-col gap-1.5">
-          <label className="text-[11px] font-semibold text-[#64748b] uppercase tracking-[.06em]">Label</label>
-          <input
-            value={data.label}
-            onChange={(e) => updateNodeData(node.id, { label: e.target.value })}
-            className="bg-[#f8fafc] border border-[#e2e8f0] rounded px-3 py-1.5 text-[13px] text-[#0f172a] outline-none focus:border-[#94a3b8] transition-colors"
-          />
+      <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-5">
+        <div>
+          <label htmlFor="step-name" className={LABEL_CLASS}>Name</label>
+          <input id="step-name" value={data.label} maxLength={MAX_NAME_LENGTH} className={FIELD_CLASS}
+            onChange={(e) => updateNodeData(id, { label: e.target.value })} />
         </div>
 
-        {/* Condition — only for Router nodes */}
-        {data.nodeType === 'conditional' && (
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold text-[#64748b] uppercase tracking-[.06em]">Condition</label>
-            <input
-              value={(data.condition as string) ?? ''}
-              onChange={(e) => updateNodeData(node.id, { condition: e.target.value })}
-              placeholder="contains:approved"
-              className="bg-[#f8fafc] border border-[#e2e8f0] rounded px-3 py-1.5 text-[13px] text-[#0f172a] outline-none focus:border-amber-400/60 transition-colors"
-            />
-            <p className="text-[11px] text-[#94a3b8] leading-relaxed">
-              <span className="text-[#64748b] font-medium">contains:word</span> — YES if parent includes "word"<br />
-              <span className="text-[#64748b] font-medium">not-contains:word</span> — YES if it does NOT
+        {isDecision ? (
+          <fieldset>
+            <legend className={LABEL_CLASS}>Answer yes when the previous step’s text</legend>
+            <div className="flex gap-2">
+              <select
+                aria-label="Rule"
+                value={condition.mustContain ? 'mentions' : 'omits'}
+                onChange={(e) => updateNodeData(id, {
+                  condition: formatCondition({ ...condition, mustContain: e.target.value === 'mentions' }),
+                })}
+                className={`${FIELD_CLASS} !w-32 shrink-0`}
+              >
+                <option value="mentions">mentions</option>
+                <option value="omits">leaves out</option>
+              </select>
+              <input aria-label="Word or phrase" value={condition.word} maxLength={MAX_WORD_LENGTH} placeholder="approved"
+                onChange={(e) => updateNodeData(id, { condition: formatCondition({ ...condition, word: e.target.value }) })}
+                className={FIELD_CLASS} />
+            </div>
+            <p className="mt-2 text-[13px] leading-relaxed text-muted">
+              Tip: tell the previous step to end with this exact word, so the decision is reliable.
+            </p>
+          </fieldset>
+        ) : (
+          <>
+            <div>
+              <label htmlFor="step-instructions" className={LABEL_CLASS}>Instructions</label>
+              <textarea id="step-instructions" value={data.systemPrompt} rows={7} maxLength={MAX_INSTRUCTIONS_LENGTH}
+                onChange={(e) => updateNodeData(id, { systemPrompt: e.target.value })}
+                className={`${FIELD_CLASS} resize-y leading-relaxed`} />
+              <p className="mt-1.5 text-[13px] text-muted">Write it as you would brief a colleague.</p>
+            </div>
+            <div>
+              <label htmlFor="step-model" className={LABEL_CLASS}>AI model</label>
+              <select id="step-model" value={data.model} className={FIELD_CLASS}
+                onChange={(e) => updateNodeData(id, { model: e.target.value })}>
+                {MODEL_CHOICES.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.hint})</option>)}
+              </select>
+            </div>
+          </>
+        )}
+
+        {data.error && <ErrorNotice error={{ title: 'This step didn’t finish', detail: data.error }} />}
+
+        {(output || retrying) && !isDecision && (
+          <div>
+            <h3 className={LABEL_CLASS}>Last result</h3>
+            <p className="max-h-56 overflow-y-auto rounded-lg bg-surface p-3 text-[13px] leading-relaxed whitespace-pre-wrap">
+              {output || 'Working…'}
             </p>
           </div>
         )}
+      </div>
 
-        {/* Model — hidden for Router nodes */}
-        {data.nodeType !== 'conditional' && (
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold text-[#64748b] uppercase tracking-[.06em]">Model</label>
-            <select
-              value={data.model}
-              onChange={(e) => updateNodeData(node.id, { model: e.target.value })}
-              className="bg-[#f8fafc] border border-[#e2e8f0] rounded px-3 py-1.5 text-[13px] text-[#0f172a] outline-none focus:border-[#94a3b8] transition-colors">
-              {AVAILABLE_MODELS.map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {/* System Prompt — hidden for Router nodes */}
-        {data.nodeType !== 'conditional' && (
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold text-[#64748b] uppercase tracking-[.06em]">System Prompt</label>
-            <textarea
-              value={data.systemPrompt}
-              onChange={(e) => updateNodeData(node.id, { systemPrompt: e.target.value })}
-              rows={5}
-              className="bg-[#f8fafc] border border-[#e2e8f0] rounded px-3 py-1.5 text-[13px] text-[#0f172a] resize-none outline-none focus:border-[#94a3b8] transition-colors"
-            />
-          </div>
-        )}
-
-        {/* Retry button */}
-        {(isDone || isError) && (
-          <button
-            onClick={handleRetry}
-            disabled={retrying}
-            className="flex items-center justify-center gap-1.5 px-3 py-2 border border-[#e2e8f0] text-[#64748b] hover:border-[#94a3b8] hover:text-[#0f172a] hover:bg-[#f8fafc] disabled:opacity-40 text-[13px] rounded transition-all">
-            {retrying ? 'Retrying…' : 'Retry Node'}
-          </button>
-        )}
-
-        {data.error && (
-          <p role="alert" className="text-[12px] text-red-600 leading-relaxed break-words">{data.error}</p>
-        )}
-
-        {/* Output */}
-        {(hasOutput || isRunning) && (
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between">
-              <label className="text-[11px] font-semibold text-[#64748b] uppercase tracking-[.06em]">Output</label>
-              {hasOutput && (
-                <button
-                  onClick={handleCopy}
-                  className="text-[12px] text-[#94a3b8] hover:text-[#64748b] transition-colors">
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
-              )}
-            </div>
-            <div
-              ref={outputRef}
-              className="border border-[#e2e8f0] rounded px-3 py-2 text-[12px] text-[#374151] bg-[#f8fafc] h-52 overflow-y-auto whitespace-pre-wrap leading-relaxed">
-              {hasOutput
-                ? data.output
-                : <span className="text-[#94a3b8] italic">Generating…</span>
-              }
-            </div>
-          </div>
-        )}
+      <div className="flex justify-between gap-2 border-t border-line px-5 py-3">
+        <Button look="quiet" className="-ml-3 hover:!text-danger" onClick={() => deleteNode(id)} disabled={retrying}>Remove step</Button>
+        {canRetry || retrying
+          ? <Button onClick={retryStep} disabled={retrying}>{retrying ? 'Running…' : 'Run this step again'}</Button>
+          : null}
       </div>
     </aside>
   )

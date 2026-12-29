@@ -26,8 +26,8 @@ Both model measurements predate the December 2026 move to newer models and have 
   server-side fix took it to 15 of 15.
 - **Parallel execution, 2.2x faster.** On a 4-node graph (one node, then three in parallel), median
   wall-clock went from 4,954 ms sequential to 2,239 ms (`pnpm --filter backend bench:parallel`).
-- **134 tests** (vitest) on graph scheduling, condition parsing, cost maths, reasoning replay, request validation, planner output,
-  quotas and streaming, plus type checks, in CI on every push.
+- **159 tests** (vitest) on graph scheduling, condition parsing, cost maths, reasoning replay, request validation, planner output,
+  quotas, streaming and error messages, plus type checks, in CI on every push.
 
 ## Architecture
 
@@ -56,6 +56,7 @@ Checks:
 ```bash
 pnpm --filter backend typecheck
 pnpm --filter backend test
+pnpm --filter frontend test
 ```
 
 The planner eval and the parallel benchmark call real models and cost money, so they are not

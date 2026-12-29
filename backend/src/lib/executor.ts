@@ -2,6 +2,7 @@ import { resolveModel } from './openrouter.js'
 import { MODELS, appendReasoning, outputOptions, type ReasoningDetail } from './models.js'
 import { searchWeb } from './tavily.js'
 import { withStallTimeout } from './stream.js'
+import { classifyError, SearchError, TokenLimitError, type ErrorCode } from './errors.js'
 
 // A provider that opens a stream and goes quiet would otherwise hold the SSE
 // connection open forever. See lib/stream.ts for why these two budgets differ.
@@ -122,7 +123,7 @@ export type StreamEvent =
   | { type: 'run_usage';    nodeId: string; model: string; inputTokens: number; outputTokens: number; cost: number; ttftMs: number | null; durationMs: number }
   | { type: 'done' }
   // nodeId is absent only for failures outside any node (e.g. a thrown wave)
-  | { type: 'error'; message: string; nodeId?: string; durationMs?: number }
+  | { type: 'error'; code: ErrorCode; nodeId?: string; durationMs?: number }
 
 export function calcCost(model: string, inputTokens: number, outputTokens: number): number {
   const p = MODELS[model] ?? { input: 0, output: 0 }
@@ -230,7 +231,11 @@ export async function runTool(call: PendingToolCall): Promise<string> {
     return 'Tool arguments were malformed; no search was performed.'
   }
 
-  return searchWeb(query)
+  try {
+    return await searchWeb(query)
+  } catch (err) {
+    throw new SearchError(err)
+  }
 }
 
 // Runs a single node with streaming, offering the search_web tool for research nodes.
@@ -350,7 +355,7 @@ async function runNode(
 
     // Spent the whole limit on reasoning. Without this the node would look done.
     if (finishReason === 'length' && !fullOutput.trim()) {
-      throw new Error('The model reached its token limit before writing an answer')
+      throw new TokenLimitError()
     }
 
     // Model wrote an answer rather than asking for a tool — we're done.
@@ -466,8 +471,8 @@ export async function streamExecuteWorkflow(
           onEvent({ type: 'node_done',  nodeId: node.id, output })
           onEvent({ type: 'run_usage',  nodeId: node.id, model: node.model, inputTokens, outputTokens, cost, ttftMs, durationMs })
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err)
-          onEvent({ type: 'error', message: `[${node.label}] ${message}`, nodeId: node.id, durationMs: Date.now() - nodeStartedAt })
+          if (!signal?.aborted) console.error(`Step "${node.label}" failed:`, err)
+          onEvent({ type: 'error', code: classifyError(err), nodeId: node.id, durationMs: Date.now() - nodeStartedAt })
         }
       })
     )

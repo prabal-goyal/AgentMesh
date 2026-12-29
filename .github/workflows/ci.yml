@@ -51,6 +51,9 @@ jobs:
       - name: Lint
         run: pnpm --filter frontend lint
 
+      - name: Test
+        run: pnpm --filter frontend test
+
       # `build` is `tsc -b && vite build`, so this typechecks too.
       - name: Build
         run: pnpm --filter frontend build

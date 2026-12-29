@@ -6,11 +6,13 @@ import {
   type Connection,
 } from '@xyflow/react'
 import type { WorkflowNode, WorkflowEdge, WorkflowNodeData, NodeType, NodeStatus } from '../types/workflow'
+import { branchEdgeProps, wouldCreateLoop } from '../lib/graph'
+import { ROLES } from '../lib/roles'
 import { readWorkflows, writeWorkflows, type SavedWorkflow } from '../storage/workflows'
 
 // ── Screen navigation ──────────────────────────────────────────────────────
 // The app is a screen-based SPA: each string maps to a full-page view
-export type AppScreen = 'home' | 'chat' | 'generating' | 'builder' | 'running' | 'results'
+export type AppScreen = 'home' | 'chat' | 'builder' | 'running' | 'results'
 
 // ── Cost tracking ──────────────────────────────────────────────────────────
 export interface NodeUsage {
@@ -20,23 +22,6 @@ export interface NodeUsage {
   inputTokens:  number
   outputTokens: number
   cost:         number
-}
-
-export interface RunRecord {
-  id:                string
-  goal:              string
-  timestamp:         number
-  nodes:             NodeUsage[]
-  totalCost:         number
-  totalInputTokens:  number
-  totalOutputTokens: number
-}
-
-// ── Sidebar messages (AI Director conversation) ────────────────────────────
-export interface SidebarMessage {
-  id: string
-  role: 'user' | 'ai'
-  content: string
 }
 
 // Default model per node type — matches our OpenRouter model strategy
@@ -56,13 +41,10 @@ const NODE_PROMPT_DEFAULTS: Record<NodeType, string> = {
   conditional: '',
 }
 
-const NODE_LABEL_DEFAULTS: Record<NodeType, string> = {
-  research:    'Research',
-  writer:      'Writer',
-  critic:      'Critic',
-  custom:      'Custom',
-  conditional: 'Router',
-}
+const STEP_SPACING = 290
+
+// Time and cost belong to one workflow's run, so opening another clears them
+const NO_RUN_STATS = { currentRunUsage: {}, runStartTime: null, runEndTime: null }
 
 interface WorkflowState {
   // ── Canvas state ──
@@ -75,6 +57,7 @@ interface WorkflowState {
   // Separate from 'goal' — a saved workflow's name is a different concept
   // from the AI Planner prompt that may (or may not) have generated it
   currentWorkflowName: string | null
+  currentWorkflowId:   string | null
 
   // ── Saved workflows (this browser's localStorage) ──
   savedWorkflows: SavedWorkflow[]
@@ -82,16 +65,12 @@ interface WorkflowState {
   // ── Screen navigation ──
   screen: AppScreen
 
-  // ── AI Director sidebar messages ──
-  sidebarMessages: SidebarMessage[]
-
   // ── Run timing (used by ResultsScreen to show elapsed seconds) ──
   runStartTime: number | null
   runEndTime:   number | null
 
   // ── Cost tracking ──
   currentRunUsage: Record<string, NodeUsage>  // keyed by nodeId, built during a run
-  history:         RunRecord[]                 // completed runs this session (max 10)
 
   // ── React Flow handlers ──
   onNodesChange: (changes: NodeChangeset<WorkflowNode>) => void
@@ -122,16 +101,11 @@ interface WorkflowState {
   loadSavedWorkflow:   (id: string) => void
   deleteSavedWorkflow: (id: string) => void
 
-  // ── Sidebar actions ──
-  addSidebarMessage:   (msg: Omit<SidebarMessage, 'id'>) => void
-  clearSidebarMessages: () => void
-
   // ── Timing actions ──
   setRunTiming: (start: number | null, end: number | null) => void
 
   // ── Cost tracking actions ──
   recordNodeUsage:  (usage: NodeUsage) => void
-  pushRunToHistory: () => void
 }
 
 export const useWorkflowStore = create<WorkflowState>((set, get) => ({
@@ -142,15 +116,14 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   goal: '',
   executing: false,
   currentWorkflowName: null,
+  currentWorkflowId:   null,
 
   savedWorkflows: readWorkflows(),
 
   screen: 'home',
-  sidebarMessages: [],
   runStartTime: null,
   runEndTime:   null,
   currentRunUsage: {},
-  history:         [],
 
   // React Flow calls these when the user drags, deletes, or resizes nodes/edges
   onNodesChange: (changes) =>
@@ -163,31 +136,22 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   // For edges leaving a Router node, we attach a visible label and color
   // so the user can see which handle is "yes" and which is "no" on the canvas.
   onConnect: (connection) => {
-    const sourceNode = get().nodes.find((n) => n.id === connection.source)
-    const isRouter   = sourceNode?.data.nodeType === 'conditional'
-
-    const enriched = isRouter
-      ? {
-          ...connection,
-          label: connection.sourceHandle === 'yes' ? 'Yes' : 'No',
-          style:        { stroke: connection.sourceHandle === 'yes' ? '#16a34a' : '#dc2626' },
-          labelStyle:   { fill: connection.sourceHandle === 'yes' ? '#16a34a' : '#dc2626', fontWeight: 600, fontSize: 11 },
-          labelBgStyle: { fill: '#ffffff', fillOpacity: 1 },
-        }
-      : connection
-
-    set({ edges: addEdge(enriched, get().edges) })
+    if (wouldCreateLoop(get().edges, connection)) return
+    set({ edges: addEdge({ ...connection, ...branchEdgeProps(connection.sourceHandle) }, get().edges) })
   },
 
   addNode: (type) => {
-    const id    = crypto.randomUUID()
-    const count = get().nodes.length
+    const id = crypto.randomUUID()
+    // To the right of everything else, so a new step never lands on another
+    const rightmost = get().nodes.toSorted((a, b) => a.position.x - b.position.x).at(-1)
     const newNode: WorkflowNode = {
       id,
       type,
-      position: { x: 100 + count * 40, y: 100 + count * 40 },
+      position: rightmost
+        ? { x: rightmost.position.x + STEP_SPACING, y: rightmost.position.y }
+        : { x: 0, y: 0 },
       data: {
-        label:        NODE_LABEL_DEFAULTS[type],
+        label:        ROLES[type].name,
         nodeType:     type,
         model:        NODE_MODEL_DEFAULTS[type],
         systemPrompt: NODE_PROMPT_DEFAULTS[type],
@@ -195,7 +159,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         ...(type === 'conditional' ? { condition: '' } : {}),
       },
     }
-    set({ nodes: [...get().nodes, newNode] })
+    set({ nodes: [...get().nodes, newNode], selectedNodeId: id })
   },
 
   updateNodeData: (id, data) =>
@@ -218,7 +182,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   // currentWorkflowName — whatever was previously loaded/saved no longer
   // matches what's on the canvas now. loadSavedWorkflow sets it back
   // immediately after, since that's the one case where it should carry over.
-  setWorkflow: (nodes, edges) => set({ nodes, edges, selectedNodeId: null, currentWorkflowName: null }),
+  setWorkflow: (nodes, edges) => set({ nodes, edges, selectedNodeId: null, currentWorkflowName: null, currentWorkflowId: null, ...NO_RUN_STATS }),
 
   setGoal:      (goal)      => set({ goal }),
   setExecuting: (executing) => set({ executing }),
@@ -260,17 +224,6 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   // ── Navigation ──
   setScreen: (screen) => set({ screen }),
 
-  // ── Sidebar ──
-  addSidebarMessage: (msg) =>
-    set({
-      sidebarMessages: [
-        ...get().sidebarMessages,
-        { id: crypto.randomUUID(), ...msg },
-      ],
-    }),
-
-  clearSidebarMessages: () => set({ sidebarMessages: [] }),
-
   // ── Timing ──
   setRunTiming: (start, end) => set({ runStartTime: start, runEndTime: end }),
 
@@ -278,42 +231,24 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   recordNodeUsage: (usage) =>
     set({ currentRunUsage: { ...get().currentRunUsage, [usage.nodeId]: usage } }),
 
-  pushRunToHistory: () => {
-    const { goal, currentRunUsage, nodes, history } = get()
-    const usageList = Object.values(currentRunUsage)
-    // Attach labels from canvas nodes to each usage entry
-    const enriched = usageList.map((u) => ({
-      ...u,
-      label: nodes.find((n) => n.id === u.nodeId)?.data.label ?? u.label,
-    }))
-    const record: RunRecord = {
-      id:                crypto.randomUUID(),
-      goal:              goal || 'Untitled run',
-      timestamp:         Date.now(),
-      nodes:             enriched,
-      totalCost:         enriched.reduce((s, u) => s + u.cost, 0),
-      totalInputTokens:  enriched.reduce((s, u) => s + u.inputTokens, 0),
-      totalOutputTokens: enriched.reduce((s, u) => s + u.outputTokens, 0),
-    }
-    // Keep last 10 runs — oldest drops off the front
-    set({ history: [record, ...history].slice(0, 10) })
-  },
-
   // ── Saved workflows ──
   // Each write re-reads storage first, so a save made in another tab survives.
   // State is set only after the write succeeds: a full disk quota throws, and
   // the UI must not list a workflow that was never stored.
   saveCurrentWorkflow: (name) => {
-    const { nodes, edges } = get()
+    const { nodes, edges, goal, currentWorkflowId, currentWorkflowName } = get()
+    // Same name means "save my changes"; a new name means "save a copy".
+    const isUpdate = currentWorkflowId !== null && name === currentWorkflowName
     const saved: SavedWorkflow = {
-      id:        crypto.randomUUID(),
+      id:        isUpdate ? currentWorkflowId : crypto.randomUUID(),
       name,
+      goal,
       updatedAt: new Date().toISOString(),
       graph:     { nodes, edges },
     }
-    const savedWorkflows = [saved, ...readWorkflows()]
+    const savedWorkflows = [saved, ...readWorkflows().filter((w) => w.id !== saved.id)]
     writeWorkflows(savedWorkflows)
-    set({ savedWorkflows, currentWorkflowName: name })
+    set({ savedWorkflows, currentWorkflowName: name, currentWorkflowId: saved.id })
   },
 
   loadSavedWorkflow: (id) => {
@@ -324,7 +259,9 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       edges:               workflow.graph.edges,
       selectedNodeId:      null,
       currentWorkflowName: workflow.name,
-      goal:                '',
+      currentWorkflowId:   workflow.id,
+      ...NO_RUN_STATS,
+      goal:                workflow.goal ?? '',
       screen:              'builder',
     })
   },

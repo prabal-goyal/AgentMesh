@@ -1,163 +1,191 @@
 import { useRef, useState } from 'react'
 import { useWorkflowStore } from '../store/workflowStore'
 import { MyWorkflowsPanel } from '../components/MyWorkflowsPanel'
+import { TeamLine, type TeamMember } from '../components/TeamLine'
+import { AppHeader, Button, ReportLink } from '../components/ui'
 
-const EXAMPLES = [
-  { label: 'Research the top AI tools and create a comparison report',           short: 'AI tools research report' },
-  { label: 'Write a blog post about the latest climate tech startups',           short: 'Climate tech blog post' },
-  { label: 'Analyze a codebase and suggest concrete improvements with examples', short: 'Code review workflow' },
-  { label: 'Research our competitors and write a detailed SWOT analysis',        short: 'Competitor SWOT analysis' },
+const MAX_TASK_LENGTH = 2_000
+
+interface Example {
+  name: string
+  task: string
+  team: TeamMember[]
+}
+
+const EXAMPLES: Example[] = [
+  {
+    name: 'Compare tools',
+    task: 'Compare Linear, Jira and Asana for a 20-person engineering team, and recommend one with reasons.',
+    team: [
+      { id: '1', type: 'research', title: 'Researcher', body: 'Looks up current pricing, limits and integrations' },
+      { id: '2', type: 'critic',   title: 'Reviewer',   body: 'Questions weak claims and missing trade-offs' },
+      { id: '3', type: 'writer',   title: 'Writer',     body: 'Writes a one-page recommendation' },
+    ],
+  },
+  {
+    name: 'Size up a market',
+    task: 'Research the market for AI customer support tools. Summarise the main players, their pricing and the gaps.',
+    team: [
+      { id: '1', type: 'research', title: 'Player researcher',  body: 'Finds who leads and what they charge' },
+      { id: '2', type: 'research', title: 'Demand researcher',  body: 'Finds what buyers say is missing' },
+      { id: '3', type: 'writer',   title: 'Writer',             body: 'Combines both into a short market brief' },
+    ],
+  },
+  {
+    name: 'Decide build or buy',
+    task: 'Should a small SaaS company build or buy its login system? Give a recommendation with the trade-offs.',
+    team: [
+      { id: '1', type: 'research', title: 'Researcher', body: 'Gathers typical costs, risks and timelines' },
+      { id: '2', type: 'custom',   title: 'Specialist', body: 'Argues the case for each option' },
+      { id: '3', type: 'writer',   title: 'Writer',     body: 'Makes the call and explains why' },
+    ],
+  },
+  {
+    name: 'Announce a launch',
+    task: 'Write a launch announcement for a new analytics dashboard aimed at finance teams, then review and tighten it.',
+    team: [
+      { id: '1', type: 'writer', title: 'Writer',   body: 'Drafts the announcement' },
+      { id: '2', type: 'critic', title: 'Reviewer', body: 'Marks jargon and anything unclear' },
+      { id: '3', type: 'writer', title: 'Editor',   body: 'Rewrites it using the review' },
+    ],
+  },
 ]
 
 export function HomeScreen() {
-  const goal                 = useWorkflowStore((s) => s.goal)
-  const setGoal              = useWorkflowStore((s) => s.setGoal)
-  const setScreen            = useWorkflowStore((s) => s.setScreen)
-  const setWorkflow          = useWorkflowStore((s) => s.setWorkflow)
-  const clearSidebarMessages = useWorkflowStore((s) => s.clearSidebarMessages)
-  const savedWorkflows        = useWorkflowStore((s) => s.savedWorkflows)
-  const loadSavedWorkflow     = useWorkflowStore((s) => s.loadSavedWorkflow)
-  const textareaRef          = useRef<HTMLTextAreaElement>(null)
+  const goal              = useWorkflowStore((s) => s.goal)
+  const setGoal           = useWorkflowStore((s) => s.setGoal)
+  const setScreen         = useWorkflowStore((s) => s.setScreen)
+  const setWorkflow       = useWorkflowStore((s) => s.setWorkflow)
+  const savedWorkflows    = useWorkflowStore((s) => s.savedWorkflows)
+  const loadSavedWorkflow = useWorkflowStore((s) => s.loadSavedWorkflow)
 
-  const [showWorkflowsPanel, setShowWorkflowsPanel] = useState(false)
+  const taskRef = useRef<HTMLTextAreaElement>(null)
+  const [example, setExample]   = useState(EXAMPLES[0])
+  const [showSaved, setShowSaved] = useState(false)
 
-  function handleBuild() {
-    if (!goal.trim()) return
-    clearSidebarMessages()
-    setScreen('chat')
+  function planTask() {
+    if (goal.trim()) setScreen('chat')
   }
 
-  function fillAndGo(text: string) {
-    setGoal(text)
-    clearSidebarMessages()
-    setScreen('chat')
+  function chooseExample(next: Example) {
+    setExample(next)
+    setGoal(next.task)
+    taskRef.current?.focus()
   }
 
-  function handleCustomBuild() {
-    setGoal('')
+  function startFromScratch() {
     setWorkflow([], [])
-    clearSidebarMessages()
     setScreen('builder')
   }
 
   return (
-    <div className="h-screen bg-white flex flex-col overflow-hidden relative">
-
-      {/* ── Nav ── */}
-      <nav className="absolute top-0 left-0 right-0 flex items-center justify-between px-8 py-5 z-10 border-b border-[#e2e8f0] bg-white">
-        <div className="flex items-center gap-2.5">
-          <div className="w-6 h-6 bg-[#0f172a] rounded flex items-center justify-center text-white text-[11px] font-bold tracking-tight">
-            A
-          </div>
-          <span className="text-[14px] font-semibold text-[#0f172a] tracking-tight">AgentMesh</span>
+    <div className="flex min-h-screen flex-col bg-white">
+      <AppHeader>
+        <div className="ml-auto flex items-center gap-1">
+          {savedWorkflows.length > 0 && (
+            <Button look="quiet" onClick={() => setShowSaved(true)}>My workflows</Button>
+          )}
         </div>
-        <div className="flex items-center gap-1">
-          <button onClick={handleCustomBuild}
-            className="px-3 py-1.5 rounded text-[13px] text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a] transition-colors">
-            Builder
-          </button>
-          <button onClick={handleCustomBuild}
-            className="ml-2 px-4 py-1.5 rounded text-[13px] font-medium bg-[#0f172a] text-white hover:bg-[#1e293b] transition-colors">
-            Open Builder
-          </button>
-        </div>
-      </nav>
+      </AppHeader>
 
-      {/* ── Hero ── */}
-      <div className="flex-1 flex flex-col items-center justify-center px-6 text-center" style={{ paddingTop: '56px' }}>
+      <main className="mx-auto grid w-full max-w-6xl flex-1 content-start gap-x-16 gap-y-12 px-4 pt-10 pb-12 sm:px-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:pt-16">
+        <div>
+          <h1 className="max-w-[17ch] text-4xl leading-[1.08] font-bold tracking-[-0.025em] text-balance sm:text-[52px]">
+            Give a task to a team of AI specialists
+          </h1>
+          <p className="mt-5 max-w-[54ch] text-lg leading-relaxed text-muted">
+            Describe what you need. AgentMesh picks who should work on it, shows you the plan, then runs it while you watch.
+          </p>
 
-        <p className="text-[12px] font-semibold tracking-[0.14em] uppercase text-[#94a3b8] mb-6">
-          AI Workflow Studio
-        </p>
+          <form
+            onSubmit={(e) => { e.preventDefault(); planTask() }}
+            className="mt-8 rounded-2xl border border-line bg-white shadow-[0_12px_32px_-18px_rgba(11,90,76,0.45)] transition-colors focus-within:border-brand"
+          >
+            <label htmlFor="task" className="block px-5 pt-4 text-sm font-semibold">What do you need done?</label>
+            <textarea
+              id="task"
+              ref={taskRef}
+              value={goal}
+              maxLength={MAX_TASK_LENGTH}
+              onChange={(e) => setGoal(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+                e.preventDefault()
+                planTask()
+              }}
+              placeholder="Compare our three biggest competitors on pricing and features…"
+              rows={3}
+              className="block w-full resize-none bg-transparent px-5 py-2 text-base leading-relaxed outline-none"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 px-3 pb-3 pl-5">
+              <p className="text-[13px] text-muted">You’ll see the plan before anything runs.</p>
+              <Button look="primary" type="submit" disabled={!goal.trim()}>Plan this task</Button>
+            </div>
+          </form>
 
-        <h1 className="text-[48px] font-bold text-[#0f172a] leading-[1.1] tracking-[-1.5px] mb-4 max-w-[620px]">
-          What do you want to build?
-        </h1>
-
-        <p className="text-[16px] text-[#64748b] mb-10 max-w-[460px] leading-[1.65]">
-          Describe any task. AgentMesh designs a multi-agent workflow, builds it on the canvas, and runs it.
-        </p>
-
-        {/* ── Input card ── */}
-        <div className="w-full max-w-[600px] mb-4 border border-[#e2e8f0] rounded-md bg-white shadow-sm
-          focus-within:border-[#94a3b8] focus-within:shadow-[0_0_0_3px_rgba(148,163,184,.12)] transition-all">
-          <textarea
-            ref={textareaRef}
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleBuild() } }}
-            placeholder="Describe your task — e.g. Research the latest Y Combinator startups and write a summary report"
-            rows={3}
-            className="w-full bg-transparent text-[#0f172a] text-[15px] resize-none leading-[1.6] placeholder-[#94a3b8] outline-none px-4 pt-4"
-          />
-          <div className="flex items-center justify-between px-4 pb-3 pt-2 border-t border-[#f1f5f9]">
-            <span className="text-[12px] text-[#94a3b8]">Enter to generate · Shift+Enter for new line</span>
-            <button
-              onClick={handleBuild}
-              disabled={!goal.trim()}
-              className="px-5 py-2 rounded text-[13px] font-semibold text-white bg-[#0f172a] hover:bg-[#1e293b] disabled:opacity-30 transition-colors">
-              Generate workflow
-            </button>
-          </div>
-        </div>
-
-        {/* ── Example prompts ── */}
-        <div className="flex flex-wrap justify-center gap-2 max-w-[600px] mb-10">
-          {EXAMPLES.map((ex) => (
-            <button
-              key={ex.short}
-              onClick={() => fillAndGo(ex.label)}
-              className="px-3.5 py-1.5 rounded text-[12.5px] text-[#475569] border border-[#e2e8f0] bg-white
-                hover:border-[#94a3b8] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-all">
-              {ex.short}
-            </button>
-          ))}
-        </div>
-
-        {/* ── Divider ── */}
-        <div className="flex items-center gap-4 w-full max-w-[600px] mb-8">
-          <div className="flex-1 h-px bg-[#e2e8f0]" />
-          <span className="text-[12px] text-[#94a3b8]">or</span>
-          <div className="flex-1 h-px bg-[#e2e8f0]" />
-        </div>
-
-        {/* ── Secondary actions ── */}
-        <div className="flex gap-2">
-          {[
-            { label: 'Open Canvas',      onClick: handleCustomBuild },
-            { label: 'My Workflows',     onClick: () => setShowWorkflowsPanel(true) },
-          ].map(({ label, onClick }) => (
-            <button
-              key={label}
-              onClick={onClick}
-              className="px-4 py-2 rounded text-[13px] text-[#475569] border border-[#e2e8f0]
-                hover:border-[#94a3b8] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-all">
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* ── Recent (bottom) ── */}
-      {savedWorkflows.length > 0 && (
-        <div className="absolute bottom-6 left-0 right-0 flex flex-col items-center gap-3">
-          <p className="text-[11px] text-[#94a3b8] uppercase tracking-[.08em] font-medium">Recent</p>
-          <div className="flex gap-2">
-            {savedWorkflows.slice(0, 3).map((wf) => (
-              <button key={wf.id} onClick={() => loadSavedWorkflow(wf.id)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded text-[12px] border border-[#e2e8f0] text-[#64748b] cursor-pointer
-                  hover:text-[#0f172a] hover:border-[#94a3b8] hover:bg-[#f8fafc] transition-all">
-                <div className="w-[5px] h-[5px] rounded-full bg-green-500 flex-shrink-0" />
-                {wf.name}
+          <div className="mt-6">
+            <p className="text-sm text-muted">Or start with an example:</p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {EXAMPLES.map((ex) => (
+                <button
+                  key={ex.name}
+                  type="button"
+                  onClick={() => chooseExample(ex)}
+                  aria-pressed={goal === ex.task}
+                  className="min-h-10 rounded-full border border-line px-4 text-sm font-medium transition-colors
+                    hover:border-brand hover:text-brand aria-pressed:border-brand aria-pressed:bg-brand-soft aria-pressed:text-brand-dark"
+                >
+                  {ex.name}
+                </button>
+              ))}
+            </div>
+            <p className="mt-5 text-sm text-muted">
+              Prefer to choose the team yourself?{' '}
+              <button type="button" onClick={startFromScratch}
+                className="rounded font-semibold text-brand underline decoration-brand/40 underline-offset-4 hover:decoration-brand">
+                Start from scratch
               </button>
-            ))}
+            </p>
           </div>
-        </div>
-      )}
 
-      {showWorkflowsPanel && (
-        <MyWorkflowsPanel onClose={() => setShowWorkflowsPanel(false)} />
-      )}
+          {savedWorkflows.length > 0 && (
+            <section className="mt-12" aria-labelledby="recent">
+              <h2 id="recent" className="text-base font-semibold">Pick up where you left off</h2>
+              <ul className="mt-2 divide-y divide-line border-y border-line">
+                {savedWorkflows.slice(0, 3).map((wf) => (
+                  <li key={wf.id}>
+                    <button type="button" onClick={() => loadSavedWorkflow(wf.id)}
+                      className="flex w-full items-center justify-between gap-4 rounded px-1 py-3 text-left hover:text-brand">
+                      <span className="truncate text-[15px] font-medium">{wf.name}</span>
+                      <span className="shrink-0 text-sm text-muted">
+                        {wf.graph.nodes.length} {wf.graph.nodes.length === 1 ? 'step' : 'steps'}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+
+        <aside className="self-start rounded-2xl bg-surface p-6 lg:mt-2" aria-live="polite">
+          <h2 className="text-base font-semibold">A team that could do this</h2>
+          <p className="mt-1.5 mb-6 text-sm leading-relaxed text-muted">“{example.task}”</p>
+          <TeamLine members={example.team} />
+        </aside>
+      </main>
+
+      <footer className="border-t border-line">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-8 gap-y-3 px-4 py-5 sm:px-6">
+          <p className="max-w-[80ch] text-[13px] leading-relaxed text-muted">
+            Tasks are processed by AI models from OpenAI, Anthropic and Google, so leave out passwords and confidential data.
+            AI can be wrong. Check important facts before you rely on them.
+          </p>
+          <ReportLink />
+        </div>
+      </footer>
+
+      {showSaved && <MyWorkflowsPanel onClose={() => setShowSaved(false)} />}
     </div>
   )
 }

@@ -126,7 +126,7 @@ router.post('/', async (req, res) => {
   const parsed = planRequestSchema.safeParse(req.body)
 
   if (!parsed.success) {
-    res.status(400).json({ error: formatIssues(parsed.error) })
+    res.status(400).json({ code: 'invalid_request', error: formatIssues(parsed.error) })
     return
   }
 
@@ -148,13 +148,13 @@ router.post('/', async (req, res) => {
   try {
     plan = JSON.parse(raw)
   } catch {
-    res.status(502).json({ error: 'The planner returned malformed JSON. Please try again.' })
+    res.status(502).json({ code: 'plan_failed', error: 'The planner returned malformed JSON. Please try again.' })
     return
   }
 
   if (plan) normalizePlan(plan)
   if (!isRunnablePlan(plan)) {
-    res.status(502).json({ error: 'The planner returned an unusable workflow. Please try again.' })
+    res.status(502).json({ code: 'plan_failed', error: 'The planner returned an unusable workflow. Please try again.' })
     return
   }
 
